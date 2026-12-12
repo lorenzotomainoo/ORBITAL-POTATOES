@@ -2558,7 +2558,7 @@ export class HUD {
       return;
     }
 
-    // Cloud not yet configured in .env -> show clean Local Player Profile + Cloud ready hint
+    // Cloud not yet configured -> show clean Local Player Profile (no developer .env hints!)
     this.el.saveAccountCard.innerHTML = `
       <div class="save-acc-head">
         <div class="save-acc-user">
@@ -2572,9 +2572,6 @@ export class HUD {
       <div class="save-local-name-row">
         <input type="text" id="local-player-name" class="save-input" value="${this.escapeHtml(s.playerName)}" maxlength="24" placeholder="Il tuo nome astronauta..." />
         <button class="secondary-btn" id="btn-save-local-name">Aggiorna Nome</button>
-      </div>
-      <div class="save-acc-status info">
-        ☁️ Account Cloud gratuito (Firebase Google / Email) già integrato: inserisci le chiavi gratuite in <code>.env</code> (vedi <code>FIREBASE_SETUP.md</code>) per sincronizzare tra dispositivi diversi!
       </div>
     `;
 
