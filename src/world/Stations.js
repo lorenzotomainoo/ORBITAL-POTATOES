@@ -97,7 +97,8 @@ export class Stations {
     };
 
     // Shared invisible hitbox geometry & material for dropped potatoes (zero per-drop allocation!)
-    this._droppedHitGeo = new THREE.SphereGeometry(0.19, 6, 5);
+    // Compensate for createWorldPotatoMesh(0.095) parent scale so world pickup radius is genuinely 0.19m!
+    this._droppedHitGeo = new THREE.SphereGeometry(0.19 / 0.095, 6, 5);
     this._droppedHitMat = new THREE.MeshBasicMaterial({ visible: false });
 
     this.buildCrankMachine();
@@ -1380,6 +1381,7 @@ export class Stations {
 
   // Toss a carried potato onto the warehouse floor with smooth physics & bounce!
   dropPotatoToWorld(potatoData, type, startPos, forwardDir, onBounce) {
+    if (this.state.droppedPotatoes.length >= 40) return false;
     const entry = {
       uid: `${potatoData.id}_${Math.random().toString(36).slice(2, 7)}`,
       data: potatoData,
@@ -1396,11 +1398,21 @@ export class Stations {
       .add(new THREE.Vector3((Math.random() - 0.5) * 0.45, 1.05 + Math.random() * 0.25, (Math.random() - 0.5) * 0.45));
 
     this.createDroppedEntity(entry, vel, false, onBounce);
+    return true;
   }
 
   createDroppedEntity(entry, initVel, resting = false, onBounce = null) {
     const mesh = createWorldPotatoMesh(entry.data, entry.type, 0.095);
-    mesh.position.set(entry.x, resting ? 0.088 : entry.y, entry.z);
+    const sx = Number.isFinite(entry.x) ? entry.x : 0;
+    const sy = resting ? 0.088 : Number.isFinite(entry.y) ? entry.y : 0.4;
+    const sz = Number.isFinite(entry.z) ? entry.z : 0;
+    mesh.position.set(sx, sy, sz);
+    if (resting) {
+      this.warehouse.resolveCollision(mesh.position, 0.14);
+      entry.x = mesh.position.x;
+      entry.y = 0.088;
+      entry.z = mesh.position.z;
+    }
     mesh.rotation.set(Math.random() * 4, Math.random() * 6, Math.random() * 4);
 
     // Slightly generous invisible pickup sphere (shared geo & mat -> zero leaks!)
@@ -1643,8 +1655,8 @@ export class Stations {
 
       if (t >= 1) {
         this.scene.remove(fp.mesh);
-        if (fp.onDone) fp.onDone();
         this.flyingPotatoes.splice(i, 1);
+        if (fp.onDone) fp.onDone();
       }
     }
 
@@ -1671,6 +1683,9 @@ export class Stations {
           ent.vel.x *= 0.62;
           ent.vel.z *= 0.62;
           ent.rotVel.multiplyScalar(0.55);
+          ent.entry.x = ent.mesh.position.x;
+          ent.entry.y = ent.mesh.position.y;
+          ent.entry.z = ent.mesh.position.z;
         } else {
           ent.vel.set(0, 0, 0);
           ent.rotVel.set(0, 0, 0);

@@ -25,8 +25,7 @@ export class SoundEffects {
     this.lastCrankTick = 0;
   }
 
-  init() {
-    this.userInteracted = true;
+  ensureAudioContext() {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (AudioCtx) {
@@ -37,9 +36,14 @@ export class SoundEffects {
         this.createNoiseBuffer();
       }
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
+    if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
       this.ctx.resume().catch(() => {});
     }
+  }
+
+  init() {
+    this.userInteracted = true;
+    this.ensureAudioContext();
     this.ensureBgm();
     this.syncBgmState();
   }
@@ -84,16 +88,24 @@ export class SoundEffects {
   setMuted(muted) {
     this.muted = !!muted;
     this.syncSfxGain();
+    if (!this.muted && !this.masterMuted && this.userInteracted) {
+      this.ensureAudioContext();
+    }
   }
 
   setMasterMuted(muted) {
     this.masterMuted = !!muted;
     this.syncSfxGain();
+    if (!this.muted && !this.masterMuted && this.userInteracted) {
+      this.ensureAudioContext();
+    }
     this.syncBgmState();
   }
 
   setVolume(vol) {
-    this.volume = Math.max(0, Math.min(1, vol));
+    const v = Number(vol);
+    if (!Number.isFinite(v)) return;
+    this.volume = Math.max(0, Math.min(1, v));
     this.syncSfxGain();
   }
 
@@ -104,7 +116,9 @@ export class SoundEffects {
   }
 
   setMusicVolume(vol) {
-    this.musicVolume = Math.max(0, Math.min(1, vol));
+    const v = Number(vol);
+    if (!Number.isFinite(v)) return;
+    this.musicVolume = Math.max(0, Math.min(1, v));
     this.ensureBgm();
     this.syncBgmState();
   }
@@ -130,7 +144,8 @@ export class SoundEffects {
 
   ready() {
     if (this.muted || this.masterMuted) return false;
-    if (!this.ctx) this.init();
+    if (!this.userInteracted) return false;
+    this.ensureAudioContext();
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return false;
     return true;
   }
@@ -449,7 +464,7 @@ export class SoundEffects {
       const ng = this.ctx.createGain();
       ng.gain.setValueAtTime(0.001, now);
       ng.gain.linearRampToValueAtTime(0.16, now + 0.25);
-      ng.gain.setValueAtTime(0.14, now + 3.0);
+      ng.gain.linearRampToValueAtTime(0.14, now + 3.0);
       ng.gain.exponentialRampToValueAtTime(0.001, now + 3.75);
       src.connect(bp);
       bp.connect(ng);
@@ -484,17 +499,22 @@ export class SoundEffects {
 
   playTone(freq, duration, type = 'sine', volume = 0.1, delay = 0) {
     if (!this.ready()) return;
-    const now = this.ctx.currentTime + delay;
+    const safeFreq = Math.max(20, Number(freq) || 440);
+    const safeDur = Math.max(0.02, Number(duration) || 0.1);
+    const safeVol = Math.max(0.002, Number(volume) || 0.05);
+    const safeDelay = Math.max(0, Number(delay) || 0);
+    const attack = Math.min(0.015, safeDur * 0.4);
+    const now = this.ctx.currentTime + safeDelay;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = type;
-    osc.frequency.setValueAtTime(freq, now);
+    osc.frequency.setValueAtTime(safeFreq, now);
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(volume, now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    gain.gain.linearRampToValueAtTime(safeVol, now + attack);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + safeDur);
     osc.connect(gain);
     gain.connect(this.getOutput());
     osc.start(now);
-    osc.stop(now + duration + 0.02);
+    osc.stop(now + safeDur + 0.02);
   }
 }

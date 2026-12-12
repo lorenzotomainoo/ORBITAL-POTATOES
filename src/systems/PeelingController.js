@@ -85,7 +85,7 @@ export class PeelingController {
     window.addEventListener(
       'wheel',
       (e) => {
-        if (!this.active || this.hud.settingsOpen || this.hud.shopOpen || this.hud.adminOpen || this.hud.pauseOpen) return;
+        if (!this.active || this.hud.hasBlockingModal()) return;
         const delta = Math.sign(e.deltaY) * 0.04;
         const nextDist = THREE.MathUtils.clamp(
           this.state.settings.peelCamDistance + delta,
@@ -98,7 +98,7 @@ export class PeelingController {
     );
 
     window.addEventListener('mousedown', (e) => {
-      if (!this.active || this.hud.settingsOpen || this.hud.shopOpen || this.hud.adminOpen || this.hud.pauseOpen) return;
+      if (!this.active || this.hud.hasBlockingModal()) return;
       if (e.target.closest('button') || e.target.closest('.modal-backdrop')) return;
 
       this.updatePointerNdc(e.clientX, e.clientY);
@@ -109,7 +109,9 @@ export class PeelingController {
       if (e.button === 0) {
         this.isLeftDown = true;
         this.lastPeeledDir.set(99, 99, 99);
-        this.queueStroke(this.pointerNdc, this.pointerNdc, 0.8);
+        if (this.activePotato && this.potatoPhase === 'peeling') {
+          this.queueStroke(this.pointerNdc, this.pointerNdc, 0.8);
+        }
       } else if (e.button === 2) {
         this.isRightDown = true;
       }
@@ -120,8 +122,19 @@ export class PeelingController {
       if (e.button === 2) this.isRightDown = false;
     });
 
+    window.addEventListener('blur', () => {
+      this.isLeftDown = false;
+      this.isRightDown = false;
+      this.hasPendingStroke = false;
+      this.rotVelX = 0;
+      this.rotVelY = 0;
+    });
+
     window.addEventListener('mousemove', (e) => {
-      if (!this.active || this.hud.settingsOpen || this.hud.shopOpen || this.hud.adminOpen || this.hud.pauseOpen) return;
+      if (!this.active || this.hud.hasBlockingModal()) return;
+
+      if (this.isLeftDown && (e.buttons & 1) === 0) this.isLeftDown = false;
+      if (this.isRightDown && (e.buttons & 2) === 0) this.isRightDown = false;
 
       const dx = e.clientX - this.lastClientX;
       const dy = e.clientY - this.lastClientY;
@@ -207,12 +220,80 @@ export class PeelingController {
     this.loadNextFromWater();
   }
 
+  commitCompletedPotato(finishedData, animateVisual = true) {
+    this.state.recordPeeledPotato(finishedData);
+    const qChance = this.state.getPrestigeValue('quantumSlice') || 0;
+    const doubled = qChance > 0 && Math.random() < qChance;
+
+    const binCap = this.state.getPeeledBinCapacity();
+    let placedInBin = false;
+    if (this.state.peeledBin.length < binCap) {
+      this.state.peeledBin.push(finishedData);
+      placedInBin = true;
+    } else {
+      const dropPos = this.stations.peeledBinWorldPos.clone().add(new THREE.Vector3(0, 0.25, 0.5));
+      const dropped = this.stations.dropPotatoToWorld(
+        finishedData,
+        'peeled',
+        dropPos,
+        new THREE.Vector3(0, 0, 1),
+        () => this.sfx.playWoodBounce()
+      );
+      if (dropped) {
+        this.hud.showToast('Container pelate pieno! Patata posata a terra.');
+      }
+    }
+
+    if (doubled && this.state.peeledBin.length < binCap) {
+      const clone = { ...finishedData, id: this.state.nextPotatoId++ };
+      this.state.peeledBin.push(clone);
+      this.hud.showToast('💎 Taglio Quantico! Patata pelata raddoppiata!', 'gold');
+    }
+
+    this.state.save();
+    this.state.emit('inventory');
+
+    if (animateVisual && placedInBin) {
+      this.stations.animatePeeledToBin(finishedData, () => {
+        this.stations.syncPeeledBinVisuals();
+        this.sfx.playWoodBounce();
+      });
+    } else {
+      this.stations.syncPeeledBinVisuals();
+    }
+  }
+
+  // Abort peeling cleanly without writing the old local potato back into a freshly loaded/reset state!
+  abort() {
+    if (!this.active) return;
+    this.active = false;
+    this.isLeftDown = false;
+    this.isRightDown = false;
+    this.hasPendingStroke = false;
+    this.rotVelX = 0;
+    this.rotVelY = 0;
+
+    if (this.activePotato) {
+      this.scene.remove(this.activePotato.mesh);
+      this.activePotato.dispose();
+      this.activePotato = null;
+      this.potatoPhase = 'none';
+    }
+
+    this.camera.position.copy(this.savedPlayerCamPos);
+    this.camera.quaternion.copy(this.savedPlayerCamQuat);
+    this.hud.setPeelingMode(false);
+    this.arms.setMode(this.state.carriedItems.length > 0 ? 'carrying' : 'idle');
+  }
+
   exit(onExited) {
     if (!this.active) return;
     this.active = false;
     this.isLeftDown = false;
     this.isRightDown = false;
     this.hasPendingStroke = false;
+    this.rotVelX = 0;
+    this.rotVelY = 0;
 
     if (this.activePotato) {
       const data = this.activePotato.data;
@@ -224,17 +305,25 @@ export class PeelingController {
 
       if (wasCompleting) {
         // Never lose a potato that already hit completion threshold when exiting mid-celebration!
-        this.state.recordPeeledPotato(data);
-        this.state.peeledBin.push(data);
-        this.stations.syncPeeledBinVisuals();
+        this.commitCompletedPotato(data, false);
       } else {
-        this.state.waterTub.unshift(data);
-        this.stations.syncWaterTubVisuals();
+        if (this.state.waterTub.length < this.state.getWaterCapacity()) {
+          this.state.waterTub.unshift(data);
+          this.stations.syncWaterTubVisuals();
+        } else if (this.state.crankBasket.length < this.state.getCrankBasketCapacity()) {
+          this.state.crankBasket.push(data);
+          this.stations.syncCrankBasketVisuals();
+        } else {
+          const dropPos = this.stations.waterTubWorldPos.clone().add(new THREE.Vector3(0, 0.25, 0.65));
+          this.stations.dropPotatoToWorld(data, 'raw', dropPos, new THREE.Vector3(0, 0, 1));
+        }
+        this.state.save();
+        this.state.emit('inventory');
       }
-      this.state.save();
-      this.state.emit('inventory');
     }
 
+    this.camera.position.copy(this.savedPlayerCamPos);
+    this.camera.quaternion.copy(this.savedPlayerCamQuat);
     this.hud.setPeelingMode(false);
     this.arms.setMode(this.state.carriedItems.length > 0 ? 'carrying' : 'idle');
 
@@ -289,6 +378,8 @@ export class PeelingController {
 
     this.potatoPhase = 'entering';
     this.phaseTimer = 0;
+    this.rotVelX = 0;
+    this.rotVelY = 0;
     this.autoTargetDir = null;
     this.hasPendingStroke = false;
     this.lastPeeledDir.set(99, 99, 99);
@@ -366,6 +457,8 @@ export class PeelingController {
       if (pct >= this.state.getPeelThreshold()) {
         this.completeCurrentPotato();
       }
+    } else if (this.activePotato) {
+      this.activePotato.flushTexture();
     }
   }
 
@@ -373,6 +466,8 @@ export class PeelingController {
     if (!this.activePotato || this.potatoPhase === 'completing') return;
     this.potatoPhase = 'completing';
     this.phaseTimer = 0;
+    this.rotVelX = 0;
+    this.rotVelY = 0;
 
     const vInfo = this.state.getPotatoVarietyInfo(this.activePotato.data);
     this.activePotato.snapComplete();
@@ -466,9 +561,15 @@ export class PeelingController {
       this.camera.quaternion.slerp(this.targetCamQuat, smooth);
     }
 
-    if (!this.isRightDown) {
+    if (this.isRightDown) {
+      // Decay velocity while RMB is held stationary so releasing later doesn't replay an old flick
+      const holdDecay = Math.pow(0.0005, dt);
+      this.rotVelX *= holdDecay;
+      this.rotVelY *= holdDecay;
+    } else {
       if (Math.abs(this.rotVelX) > 0.0002 || Math.abs(this.rotVelY) > 0.0002) {
-        this.applyWorldRotation(this.rotVelX, this.rotVelY);
+        const frameScale = Math.min(2.5, dt * 60);
+        this.applyWorldRotation(this.rotVelX * frameScale, this.rotVelY * frameScale);
         this.rotVelX *= Math.pow(0.08, dt);
         this.rotVelY *= Math.pow(0.08, dt);
       }
@@ -486,6 +587,7 @@ export class PeelingController {
 
       if (t >= 1) {
         this.potatoPhase = 'peeling';
+        this.hasPendingStroke = false;
         this.activePotato.mesh.position.copy(this.enterEndPos);
         this.activePotato.mesh.scale.setScalar(1.0);
       }
@@ -533,25 +635,12 @@ export class PeelingController {
         this.activePotato.dispose();
         this.activePotato = null;
 
-        this.state.recordPeeledPotato(finishedData);
-        const qChance = this.state.getPrestigeValue('quantumSlice') || 0;
-        const doubled = qChance > 0 && Math.random() < qChance;
-
-        this.stations.animatePeeledToBin(finishedData, () => {
-          this.state.peeledBin.push(finishedData);
-          if (doubled && this.state.peeledBin.length < this.state.getPeeledBinCapacity()) {
-            const clone = { ...finishedData, id: this.state.nextPotatoId++ };
-            this.state.peeledBin.push(clone);
-            this.hud.showToast('💎 Taglio Quantico! Patata pelata raddoppiata!', 'gold');
-          }
-          this.stations.syncPeeledBinVisuals();
-          this.sfx.playWoodBounce();
-          this.state.save();
-          this.state.emit('inventory');
-        });
-
+        this.commitCompletedPotato(finishedData, true);
         this.loadNextFromWater();
       }
+    } else if (this.potatoPhase === 'none' && !this.activePotato && this.state.waterTub.length > 0) {
+      // Automatically pull the next potato if the Water Drone (or Admin) refilled the tub while waiting!
+      this.loadNextFromWater();
     }
 
     this.updateArmCursorFollow();

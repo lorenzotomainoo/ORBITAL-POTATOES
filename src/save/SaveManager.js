@@ -38,7 +38,33 @@ export function computeProgressScore(data) {
   const lifetime = Number(data.lifetimeCredits) || 0;
   const peeled = Number(data.totalPeeled) || 0;
   const orders = Number(data.ordersCompleted) || 0;
-  return rebirths * 1e9 + lifetime + peeled * 25 + orders * 150;
+  const prestigePts = Number(data.prestigePoints) || 0;
+  let upgradeLvls = 0;
+  if (data.upgrades && typeof data.upgrades === 'object') {
+    for (const v of Object.values(data.upgrades)) upgradeLvls += Math.max(0, Number(v) || 0);
+  }
+  let prestigeLvls = 0;
+  if (data.prestigeUpgrades && typeof data.prestigeUpgrades === 'object') {
+    for (const v of Object.values(data.prestigeUpgrades)) prestigeLvls += Math.max(0, Number(v) || 0);
+  }
+  let cosmetics = 0;
+  const c = data.customization;
+  if (c && typeof c === 'object') {
+    for (const map of [c.unlockedThemes, c.unlockedWatches, c.unlockedSleeves, c.unlockedDecor]) {
+      if (map && typeof map === 'object') {
+        for (const v of Object.values(map)) if (v) cosmetics++;
+      }
+    }
+  }
+  return (
+    rebirths * 1e9 +
+    lifetime +
+    peeled * 25 +
+    orders * 150 +
+    upgradeLvls * 50 +
+    (prestigePts + prestigeLvls * 5) * 2000 +
+    Math.max(0, cosmetics - 3) * 100
+  );
 }
 
 // Lightweight Promise wrapper over IndexedDB (works offline, survives aggressive cache sweeps)
@@ -109,7 +135,10 @@ export class SaveManager {
     this.lastLocalSaveAt = 0;
     this.lastCloudSaveAt = 0;
     this.autoSaveTimer = null;
+    this._autoSaveIntervalMs = 0;
     this.cloudDebounceTimer = null;
+    this.initialCloudSyncDone = false;
+    this.syncedUid = null;
     this.isPersistentStorage = false;
     this.listeners = new Set();
     this.profile = this.loadLocalProfile();
@@ -196,6 +225,9 @@ export class SaveManager {
         await authMod.setPersistence(this.auth, authMod.browserLocalPersistence).catch(() => {});
 
         authMod.onAuthStateChanged(this.auth, async (user) => {
+          this.clearCloudDebounce();
+          this.initialCloudSyncDone = false;
+          this.syncedUid = null;
           this.user = user || null;
           if (user) {
             if (user.displayName && this.profile.playerName === 'Astronauta') {
@@ -222,14 +254,23 @@ export class SaveManager {
     // 5. Automatic save when user leaves tab / closes browser
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') {
+        if (this.callbacks.onBeforeUnloadSave) this.callbacks.onBeforeUnloadSave();
         this.saveNow({ syncCloud: true, silent: true });
       }
     });
     window.addEventListener('pagehide', () => {
+      if (this.callbacks.onBeforeUnloadSave) this.callbacks.onBeforeUnloadSave();
       this.saveNow({ syncCloud: true, silent: true });
     });
 
     this.notifyStatus();
+  }
+
+  clearCloudDebounce() {
+    if (this.cloudDebounceTimer) {
+      clearTimeout(this.cloudDebounceTimer);
+      this.cloudDebounceTimer = null;
+    }
   }
 
   getAutoSaveMinutes() {
@@ -239,11 +280,15 @@ export class SaveManager {
   }
 
   restartAutoSaveTimer() {
+    const intervalMs = this.getAutoSaveMinutes() * 60 * 1000;
+    if (this.autoSaveTimer && this._autoSaveIntervalMs === intervalMs) {
+      return;
+    }
     if (this.autoSaveTimer) {
       clearInterval(this.autoSaveTimer);
       this.autoSaveTimer = null;
     }
-    const intervalMs = this.getAutoSaveMinutes() * 60 * 1000;
+    this._autoSaveIntervalMs = intervalMs;
     this.autoSaveTimer = setInterval(() => {
       this.performPeriodicAutoSave();
     }, intervalMs);
@@ -263,8 +308,15 @@ export class SaveManager {
     if (!this.db) return false;
     const idbMain = await idbGet(this.db, 'main');
     const idbBak = await idbGet(this.db, 'backup');
-    const candidate = idbMain || idbBak;
-    if (!candidate || typeof candidate !== 'object') return false;
+    const candidates = [idbMain, idbBak].filter((c) => c && typeof c === 'object');
+    if (candidates.length === 0) return false;
+
+    candidates.sort((a, b) => {
+      const scoreDiff = computeProgressScore(b) - computeProgressScore(a);
+      if (scoreDiff !== 0) return scoreDiff;
+      return (Number(b.savedAt) || 0) - (Number(a.savedAt) || 0);
+    });
+    const candidate = candidates[0];
 
     const currentData = this.state.serialize();
     const localScore = computeProgressScore(currentData);
@@ -274,6 +326,9 @@ export class SaveManager {
 
     // Restore from IndexedDB if localStorage was wiped or has strictly older/lower data
     if ((localScore === 0 && idbScore > 0) || (idbScore > localScore && idbTs >= localTs)) {
+      if (this.callbacks.onBeforeExternalLoad) {
+        this.callbacks.onBeforeExternalLoad('local_recovery');
+      }
       this.state.applySerializedData(candidate);
       this.writeLocalMirrors(candidate);
       if (this.callbacks.onCloudHydrated) {
@@ -285,12 +340,14 @@ export class SaveManager {
   }
 
   writeLocalMirrors(data) {
+    const now = Date.now();
     const payload = {
       ...data,
-      savedAt: Date.now(),
+      savedAt: now,
       playerId: this.profile.playerId,
       playerName: this.user?.displayName || this.profile.playerName,
     };
+    this.state.savedAt = now;
     const json = JSON.stringify(payload);
     try {
       const prev = localStorage.getItem(LOCAL_SAVE_KEY);
@@ -305,9 +362,16 @@ export class SaveManager {
     this.lastLocalSaveAt = payload.savedAt;
 
     if (this.db) {
-      idbSet(this.db, 'main', payload).then((written) => {
-        if (written) idbSet(this.db, 'backup', payload);
-      });
+      idbGet(this.db, 'main')
+        .then((prevMain) => {
+          if (prevMain && typeof prevMain === 'object') {
+            return idbSet(this.db, 'backup', prevMain);
+          }
+          return true;
+        })
+        .finally(() => {
+          idbSet(this.db, 'main', payload);
+        });
     }
     return payload;
   }
@@ -318,9 +382,10 @@ export class SaveManager {
     const payload = this.writeLocalMirrors(data);
     this.notifyStatus();
 
-    if (syncCloud && this.cloudConfigured && this.user && this.firestore) {
+    const canSyncCloud = this.cloudConfigured && this.user && this.firestore && this.initialCloudSyncDone;
+    if (syncCloud && canSyncCloud) {
       await this.pushToCloud(payload, { forceOverwrite, isPeriodic });
-    } else if (!syncCloud && this.cloudConfigured && this.user && this.firestore) {
+    } else if (!syncCloud && canSyncCloud) {
       // Gentle throttled background cloud sync after gameplay changes (max once every 45s)
       this.scheduleThrottledCloudSync();
     }
@@ -330,12 +395,12 @@ export class SaveManager {
   }
 
   scheduleThrottledCloudSync() {
-    if (this.cloudDebounceTimer || !this.user || !this.firestore) return;
+    if (this.cloudDebounceTimer || !this.user || !this.firestore || !this.initialCloudSyncDone) return;
     const sinceLast = Date.now() - this.lastCloudSaveAt;
     const waitMs = Math.max(8000, 45000 - sinceLast);
     this.cloudDebounceTimer = setTimeout(() => {
       this.cloudDebounceTimer = null;
-      if (this.user && this.firestore) {
+      if (this.user && this.firestore && this.initialCloudSyncDone) {
         const payload = this.writeLocalMirrors(this.state.serialize());
         this.pushToCloud(payload, { forceOverwrite: false });
       }
@@ -346,8 +411,10 @@ export class SaveManager {
     return this.fsMod.doc(this.firestore, 'users', uid, 'saves', 'main');
   }
 
-  async pushToCloud(payload, { forceOverwrite = false } = {}) {
+  async pushToCloud(payload, { forceOverwrite = false, allowInitialPush = false } = {}) {
     if (!this.user || !this.firestore || !this.fsMod) return false;
+    if (!allowInitialPush && !this.initialCloudSyncDone) return false;
+    this.clearCloudDebounce();
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       this.cloudStatus = 'offline';
       this.notifyStatus();
@@ -403,13 +470,18 @@ export class SaveManager {
 
   async syncOnSignIn() {
     if (!this.user || !this.firestore || !this.fsMod) return;
+    const activeUid = this.user.uid;
+    this.clearCloudDebounce();
     this.cloudStatus = 'syncing';
     this.cloudError = '';
     this.notifyStatus();
 
     try {
-      const ref = this.getUserSaveDocRef(this.user.uid);
+      const ref = this.getUserSaveDocRef(activeUid);
       const snap = await this.fsMod.getDoc(ref);
+      // Bail if user signed out or switched accounts mid-fetch
+      if (!this.user || this.user.uid !== activeUid) return;
+
       const localData = this.state.serialize();
       const localScore = computeProgressScore(localData);
       const localTs = Number(localData.savedAt) || 0;
@@ -426,9 +498,14 @@ export class SaveManager {
           (remoteScore > localScore || (remoteScore === localScore && remoteTs > localTs));
 
         if (cloudIsBetter) {
+          if (this.callbacks.onBeforeExternalLoad) {
+            this.callbacks.onBeforeExternalLoad('cloud_loaded');
+          }
           this.state.applySerializedData(remoteData);
           this.writeLocalMirrors(remoteData);
           this.lastCloudSaveAt = remoteTs || Date.now();
+          this.initialCloudSyncDone = true;
+          this.syncedUid = activeUid;
           this.cloudStatus = 'synced';
           this.notifyStatus();
           if (this.callbacks.onCloudHydrated) {
@@ -440,7 +517,11 @@ export class SaveManager {
 
       // Otherwise upload current local save to tie it to this player's account immediately!
       const payload = this.writeLocalMirrors(localData);
-      await this.pushToCloud(payload, { forceOverwrite: false });
+      const pushed = await this.pushToCloud(payload, { forceOverwrite: false, allowInitialPush: true });
+      if (this.user && this.user.uid === activeUid && pushed) {
+        this.initialCloudSyncDone = true;
+        this.syncedUid = activeUid;
+      }
     } catch (err) {
       this.cloudStatus = 'error';
       this.cloudError = err?.code || err?.message || 'Impossibile contattare il cloud';
@@ -479,11 +560,17 @@ export class SaveManager {
       return { ok: false, error: 'Cloud Firebase non ancora configurato (.env).' };
     }
     try {
-      const cred = await this.authMod.createUserWithEmailAndPassword(this.auth, email.trim(), password);
       const cleanName = (playerName || '').trim().slice(0, 24);
       if (cleanName) {
+        this.saveLocalProfile({ playerName: cleanName }, false);
+      }
+      const cred = await this.authMod.createUserWithEmailAndPassword(this.auth, email.trim(), password);
+      if (cleanName) {
         await this.authMod.updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
-        this.saveLocalProfile({ playerName: cleanName });
+        this.saveLocalProfile({ playerName: cleanName }, true);
+        if (this.initialCloudSyncDone) {
+          this.saveNow({ syncCloud: true, silent: true });
+        }
       }
       return { ok: true };
     } catch (err) {
@@ -493,9 +580,14 @@ export class SaveManager {
 
   async signOutUser() {
     if (!this.auth || !this.authMod || !this.user) return;
-    // Always push latest save to cloud before signing out!
-    const payload = this.writeLocalMirrors(this.state.serialize());
-    await this.pushToCloud(payload, { forceOverwrite: false });
+    this.clearCloudDebounce();
+    // Always push latest save to cloud before signing out (if initial cloud sync succeeded)!
+    if (this.initialCloudSyncDone) {
+      const payload = this.writeLocalMirrors(this.state.serialize());
+      await this.pushToCloud(payload, { forceOverwrite: false });
+    }
+    this.initialCloudSyncDone = false;
+    this.syncedUid = null;
     await this.authMod.signOut(this.auth);
   }
 

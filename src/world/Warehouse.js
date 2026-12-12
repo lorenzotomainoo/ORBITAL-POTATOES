@@ -1469,34 +1469,50 @@ export class Warehouse {
   }
 
   resolveCollision(pos, radius = 0.42) {
-    pos.x = Math.max(-5.15 + radius, Math.min(5.15 - radius, pos.x));
-    pos.z = Math.max(-4.15 + radius, Math.min(4.15 - radius, pos.z));
+    const minRoomX = -5.15 + radius;
+    const maxRoomX = 5.15 - radius;
+    const minRoomZ = -4.15 + radius;
+    const maxRoomZ = 4.15 - radius;
 
-    for (const box of this.colliders) {
-      const closestX = Math.max(box.minX, Math.min(pos.x, box.maxX));
-      const closestZ = Math.max(box.minZ, Math.min(pos.z, box.maxZ));
-      const dx = pos.x - closestX;
-      const dz = pos.z - closestZ;
-      const distSq = dx * dx + dz * dz;
+    pos.x = Math.max(minRoomX, Math.min(maxRoomX, pos.x));
+    pos.z = Math.max(minRoomZ, Math.min(maxRoomZ, pos.z));
 
-      if (distSq < radius * radius) {
-        if (distSq > 0.00001) {
-          const dist = Math.sqrt(distSq);
-          const push = radius - dist;
-          pos.x += (dx / dist) * push;
-          pos.z += (dz / dist) * push;
-        } else {
-          const penLeft = Math.abs(pos.x - box.minX);
-          const penRight = Math.abs(box.maxX - pos.x);
-          const penTop = Math.abs(pos.z - box.minZ);
-          const penBottom = Math.abs(box.maxZ - pos.z);
-          const minPen = Math.min(penLeft, penRight, penTop, penBottom);
-          if (minPen === penLeft) pos.x = box.minX - radius;
-          else if (minPen === penRight) pos.x = box.maxX + radius;
-          else if (minPen === penTop) pos.z = box.minZ - radius;
-          else pos.z = box.maxZ + radius;
+    for (let iter = 0; iter < 3; iter++) {
+      let pushed = false;
+      for (const box of this.colliders) {
+        const closestX = Math.max(box.minX, Math.min(pos.x, box.maxX));
+        const closestZ = Math.max(box.minZ, Math.min(pos.z, box.maxZ));
+        const dx = pos.x - closestX;
+        const dz = pos.z - closestZ;
+        const distSq = dx * dx + dz * dz;
+
+        if (distSq < radius * radius) {
+          pushed = true;
+          if (distSq > 0.00001) {
+            const dist = Math.sqrt(distSq);
+            const push = radius - dist;
+            pos.x += (dx / dist) * push;
+            pos.z += (dz / dist) * push;
+          } else {
+            const candidates = [
+              { axis: 'x', target: box.minX - radius, pen: Math.abs(pos.x - box.minX), valid: box.minX - radius >= minRoomX },
+              { axis: 'x', target: box.maxX + radius, pen: Math.abs(box.maxX - pos.x), valid: box.maxX + radius <= maxRoomX },
+              { axis: 'z', target: box.minZ - radius, pen: Math.abs(pos.z - box.minZ), valid: box.minZ - radius >= minRoomZ },
+              { axis: 'z', target: box.maxZ + radius, pen: Math.abs(box.maxZ - pos.z), valid: box.maxZ + radius <= maxRoomZ },
+            ];
+            const validCands = candidates.filter((c) => c.valid);
+            const pool = validCands.length > 0 ? validCands : candidates;
+            pool.sort((a, b) => a.pen - b.pen);
+            const best = pool[0];
+            if (best.axis === 'x') pos.x = best.target;
+            else pos.z = best.target;
+          }
         }
       }
+
+      pos.x = Math.max(minRoomX, Math.min(maxRoomX, pos.x));
+      pos.z = Math.max(minRoomZ, Math.min(maxRoomZ, pos.z));
+      if (!pushed) break;
     }
   }
 }

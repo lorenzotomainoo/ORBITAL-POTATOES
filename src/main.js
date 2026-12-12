@@ -77,14 +77,21 @@ class PotatoOrbitGame {
     this._smoothFps = 60;
     this._autoScale = Math.min(window.devicePixelRatio || 1, 1.0);
     this._autoLowTier = false;
+    this._lastGraphicsQuality = this.state.settings.graphicsQuality || 'auto';
     this._fpsLowTimer = 0;
     this._fpsHighTimer = 0;
     this._fpsUiTimer = 0;
     this._lastModalRenderTime = 0;
+    this._worldEpoch = 0;
+    this._pendingWorldSync = false;
     this._boundAnimate = () => this.animate();
 
     this.bootReady = false;
     this.saveManager = new SaveManager(this.state, {
+      onBeforeExternalLoad: () => this.prepareBeforeExternalLoad(),
+      onBeforeUnloadSave: () => {
+        if (this.drones) this.drones.returnCarriedToInventory();
+      },
       onCloudHydrated: (source) => this.syncWorldAfterExternalLoad(source),
       onAutoSaveTick: (info) => {
         if (this.hud) this.hud.flashAutoSaveBadge(info);
@@ -171,6 +178,12 @@ class PotatoOrbitGame {
     await this.waitBootStep(360);
 
     this.bootReady = true;
+    if (this._pendingWorldSync) {
+      this._pendingWorldSync = false;
+      this.syncWorld3DFromState();
+      this.hud.syncAll();
+      this.hud.syncMainMenuStats();
+    }
     this.hud.setBootReady();
   }
 
@@ -234,9 +247,16 @@ class PotatoOrbitGame {
       this._autoScale = Math.min(dpr, 1.35);
       this._autoLowTier = false;
     } else {
-      // 'auto': clamp cleanly to safe adaptive range
+      // 'auto': reset low-tier lock when switching back from another preset, then clamp safely
+      if (this._lastGraphicsQuality !== 'auto') {
+        this._autoLowTier = false;
+        this._autoScale = Math.min(dpr, 1.0);
+        this._fpsLowTimer = 0;
+        this._fpsHighTimer = 0;
+      }
       this._autoScale = Math.max(0.62, Math.min(Math.min(dpr, 1.0), this._autoScale));
     }
+    this._lastGraphicsQuality = q;
 
     this.renderer.setPixelRatio(this._autoScale);
     const allowShadows = !!this.state.settings.shadows && q !== 'low' && !this._autoLowTier;
@@ -256,27 +276,57 @@ class PotatoOrbitGame {
     if (this.renderer) this.applyGraphicsQuality();
   }
 
+  prepareBeforeExternalLoad() {
+    this._worldEpoch++;
+    if (this.warpCinematic?.active) this.warpCinematic.abort();
+    if (this.peeling?.active) this.peeling.abort();
+    if (this.drones) this.drones.reset();
+    if (this.stations) this.stations.clearFlyingPotatoes();
+  }
+
+  syncWorld3DFromState() {
+    if (!this.space || !this.warehouse || !this.stations || !this.arms) return;
+    this.space.setSector(this.state.sectorIndex);
+    this.space.setActiveEvent(null, true);
+    this.warehouse.setSectorLighting(this.state.getCurrentSector());
+    this.applyAllCosmetics();
+    this.stations.clearFlyingPotatoes();
+    this.stations.syncAllInventories();
+    this.stations.refreshOrderBoard();
+    this.stations.refreshUpgradeVisuals();
+    if (this.drones) this.drones.reset();
+    if (this.trophies) this.trophies.syncUnlockStates();
+    this.arms.setPeelerTier(this.state.getUpgradeLevel('peelerTier'));
+    this.arms.syncCarriedPotatoes(this.state.carriedType, this.state.carriedItems);
+    this.arms.setMode(this.state.carriedItems.length > 0 ? 'carrying' : 'idle');
+  }
+
   syncWorldAfterExternalLoad(source = 'cloud_loaded') {
+    this._worldEpoch++;
+    this.crankProgress = 0;
+    this.autoCrankProgress = 0;
+    this.isCrankingNow = false;
+    this.stockExchangeTimer = 0;
+    this.nextEventCountdown = 26;
+    this.playerVel.set(0, 0, 0);
+
     this.sfx.setMuted(this.state.sfxMuted);
     this.sfx.setMasterMuted(this.state.masterMuted);
     this.applySettingsLive();
+
     if (this.bootReady && this.space && this.warehouse && this.stations && this.arms) {
-      if (this.peeling?.active) this.peeling.exit();
-      this.space.setSector(this.state.sectorIndex);
-      this.warehouse.setSectorLighting(this.state.getCurrentSector());
-      this.applyAllCosmetics();
-      this.stations.clearFlyingPotatoes();
-      this.stations.syncAllInventories();
-      this.stations.refreshOrderBoard();
-      this.stations.refreshUpgradeVisuals();
-      this.drones.refreshVisibility();
-      this.trophies.syncUnlockStates();
-      this.arms.setPeelerTier(this.state.getUpgradeLevel('peelerTier'));
-      this.arms.syncCarriedPotatoes(this.state.carriedType, this.state.carriedItems);
-      this.arms.setMode(this.state.carriedItems.length > 0 ? 'carrying' : 'idle');
+      if (this.warpCinematic?.active) this.warpCinematic.abort();
+      if (this.peeling?.active) this.peeling.abort();
+      this.syncWorld3DFromState();
+    } else {
+      this._pendingWorldSync = true;
     }
+    this.hud.updateSpaceEvent(null);
     this.hud.syncAll();
     this.hud.syncMainMenuStats();
+    if (this.hasStarted && this.state.prestigeTreeWindowOpen && !this.hud.prestigeOpen) {
+      this.openPrestigeTree();
+    }
     if (source === 'cloud_loaded') {
       this.hud.showToast('☁️ Partita sincronizzata automaticamente dal Cloud!', 'gold');
     } else if (source === 'local_recovery') {
@@ -371,6 +421,10 @@ class PotatoOrbitGame {
     document.addEventListener('pointerlockchange', () => {
       const locked = document.pointerLockElement === this.renderer.domElement;
       if (locked) {
+        if (this.peeling.active || this.warpCinematic.active || this.hud.hasBlockingModal()) {
+          document.exitPointerLock();
+          return;
+        }
         this.softLookActive = false;
         this.lastSoftMouseX = null;
         this.lastSoftMouseY = null;
@@ -396,6 +450,11 @@ class PotatoOrbitGame {
     window.addEventListener('blur', () => {
       this.isMouseDown = false;
       this.keys.clear();
+      this.playerVel.set(0, 0, 0);
+      if (this.peeling) {
+        this.peeling.isLeftDown = false;
+        this.peeling.isRightDown = false;
+      }
       this.softLookActive = false;
       this.lastSoftMouseX = null;
       this.lastSoftMouseY = null;
@@ -404,6 +463,7 @@ class PotatoOrbitGame {
     });
 
     window.addEventListener('beforeunload', () => {
+      if (this.drones) this.drones.returnCarriedToInventory();
       this.state.save(true);
     });
 
@@ -559,13 +619,19 @@ class PotatoOrbitGame {
 
       this.sfx.init();
       const wasUnlocked = document.pointerLockElement !== this.renderer.domElement;
-      if (wasUnlocked) {
-        this.requestPointerLockSafe();
-      }
 
       this.isMouseDown = true;
       if (this.hoveredInteractId && this.hoveredInteractId !== 'crank') {
         this.triggerClickInteraction(this.hoveredInteractId, this.hoveredObject);
+      }
+
+      if (
+        wasUnlocked &&
+        !this.peeling.active &&
+        !this.warpCinematic.active &&
+        !this.hud.hasBlockingModal()
+      ) {
+        this.requestPointerLockSafe();
       }
     });
 
@@ -703,11 +769,15 @@ class PotatoOrbitGame {
   }
 
   resetGame() {
-    if (this.peeling.active) this.peeling.exit();
+    this._worldEpoch++;
+    if (this.warpCinematic?.active) this.warpCinematic.abort();
+    if (this.peeling?.active) this.peeling.abort();
     this.state.reset(true);
     this.sfx.setMuted(this.state.sfxMuted);
     this.sfx.setMasterMuted(this.state.masterMuted);
     this.space.setSector(0);
+    this.space.setActiveEvent(null, true);
+    this.hud.updateSpaceEvent(null);
     this.warehouse.setSectorLighting(this.state.getCurrentSector());
     this.applyAllCosmetics();
     this.stations.clearFlyingPotatoes();
@@ -721,6 +791,11 @@ class PotatoOrbitGame {
     this.arms.setMode('idle');
     this.crankProgress = 0;
     this.autoCrankProgress = 0;
+    this.isCrankingNow = false;
+    this.stockExchangeTimer = 0;
+    this.nextEventCountdown = 26;
+    this.lastEventIndex = -1;
+    this.playerVel.set(0, 0, 0);
     if (this.saveManager) {
       this.saveManager.saveNow({ syncCloud: true, forceOverwrite: true, silent: true });
     }
@@ -731,6 +806,11 @@ class PotatoOrbitGame {
   prepareForModal(exitPeeling = false) {
     if (exitPeeling && this.peeling?.active) this.peeling.exit();
     this.isMouseDown = false;
+    this.playerVel.set(0, 0, 0);
+    if (this.peeling) {
+      this.peeling.isLeftDown = false;
+      this.peeling.isRightDown = false;
+    }
     this.softLookActive = false;
     if (this.renderer) this.renderer.domElement.style.cursor = '';
     this.keys.clear();
@@ -892,6 +972,9 @@ class PotatoOrbitGame {
   triggerRebirth(forceAdmin = false) {
     if (this.warpCinematic.active) return;
     if (!forceAdmin && !this.state.canRebirth()) return;
+    if (!this.hasStarted) {
+      this.startPlay();
+    }
 
     this.prepareForModal(true);
     this.hud.closeAllModals();
@@ -905,8 +988,9 @@ class PotatoOrbitGame {
       targetSector: nextSector,
       targetSectorIndex: nextSectorIndex,
       onMidpointSwap: () => {
+        this._worldEpoch++;
         rebirthResult = this.state.performRebirth(forceAdmin);
-        this.space.setActiveEvent(null);
+        this.space.setActiveEvent(null, true);
         this.hud.updateSpaceEvent(null);
         this.stations.clearFlyingPotatoes();
         this.stations.syncAllInventories();
@@ -918,9 +1002,13 @@ class PotatoOrbitGame {
         this.arms.setMode('idle');
         this.crankProgress = 0;
         this.autoCrankProgress = 0;
+        this.isCrankingNow = false;
+        this.stockExchangeTimer = 0;
+        this.nextEventCountdown = 26;
       },
       onComplete: () => {
         this.playerPos.set(0, 1.62, 1.55);
+        this.playerVel.set(0, 0, 0);
         this.yaw = 0;
         this.pitch = -0.05;
         this.camera.position.copy(this.playerPos);
@@ -967,6 +1055,7 @@ class PotatoOrbitGame {
     }
     if (act === 'set_mult') {
       s.admin.creditMult = Math.max(1, parseInt(val, 10) || 1);
+      s.refreshAllOrderBonuses();
       this.stations.refreshOrderBoard();
       s.emit();
       return;
@@ -1024,7 +1113,12 @@ class PotatoOrbitGame {
       const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
       const origin = this.playerPos.clone().addScaledVector(forward, 0.55);
       origin.y = 1.2;
-      this.stations.dropPotatoToWorld(item, 'raw', origin, forward, () => this.sfx.playWoodBounce());
+      this.warehouse.resolveCollision(origin, 0.16);
+      const ok = this.stations.dropPotatoToWorld(item, 'raw', origin, forward, () => this.sfx.playWoodBounce());
+      if (!ok) {
+        this.hud.showToast('Pavimento pieno (max 40 patate a terra)!', 'mint');
+        return;
+      }
       s.save();
       return;
     }
@@ -1120,6 +1214,7 @@ class PotatoOrbitGame {
       const ev = SPACE_EVENTS.find((e) => e.id === val);
       if (ev) {
         s.activeEvent = { ...ev, remaining: ev.duration };
+        s.refreshAllOrderBonuses();
         this.space.setActiveEvent(ev.id);
         this.hud.updateSpaceEvent(s.activeEvent);
         this.stations.refreshOrderBoard();
@@ -1129,7 +1224,8 @@ class PotatoOrbitGame {
     }
     if (act === 'stop_event') {
       s.activeEvent = null;
-      this.space.setActiveEvent(null);
+      s.refreshAllOrderBonuses();
+      this.space.setActiveEvent(null, true);
       this.hud.updateSpaceEvent(null);
       this.stations.refreshOrderBoard();
       this.nextEventCountdown = 55;
@@ -1147,6 +1243,7 @@ class PotatoOrbitGame {
       s.ordersCompleted += 1;
       s.runOrders += 1;
       const doneIdx = s.currentOrder.index;
+      s.currentOrder.delivered = s.currentOrder.required;
       s.activeOrderSlot = null;
       s.currentOrder = null;
       s.orderCooldowns = [6.0, 6.0, 6.0];
@@ -1197,6 +1294,8 @@ class PotatoOrbitGame {
     if (act === 'reset_prestige') {
       for (const k of Object.keys(PRESTIGE_TREE)) s.prestigeUpgrades[k] = 0;
       s.prestigePoints = 0;
+      s.refreshAllOrderBonuses();
+      this.stations.refreshOrderBoard();
       s.save();
       s.emit();
       return;
@@ -1204,6 +1303,7 @@ class PotatoOrbitGame {
     if (act === 'set_sector') {
       const idx = Math.max(0, Math.min(SECTORS.length - 1, parseInt(val, 10) || 0));
       s.sectorIndex = idx;
+      s.refreshAllOrderBonuses();
       this.space.setSector(idx);
       this.warehouse.setSectorLighting(s.getCurrentSector());
       this.stations.refreshOrderBoard();
@@ -1226,6 +1326,7 @@ class PotatoOrbitGame {
       if (sp) {
         if (this.peeling.active) this.peeling.exit();
         this.playerPos.set(...sp.pos);
+        this.playerVel.set(0, 0, 0);
         this.yaw = sp.yaw;
         this.pitch = sp.pitch;
         this.camera.position.copy(this.playerPos);
@@ -1249,11 +1350,12 @@ class PotatoOrbitGame {
   exitPeelingMode() {
     this.peeling.exit(() => {
       this.playerPos.set(0, 1.62, -1.65);
+      this.playerVel.set(0, 0, 0);
       this.yaw = 0;
       this.pitch = -0.18;
       this.camera.position.copy(this.playerPos);
       this.camera.rotation.set(this.pitch, this.yaw, 0);
-      if (this.hasStarted && !this.hud.shopOpen && !this.hud.settingsOpen && !this.hud.adminOpen) {
+      if (this.hasStarted && !this.hud.hasBlockingModal() && !this.warpCinematic.active) {
         // Activate instant zero-click soft-look fallback AND attempt immediate hardware PointerLock!
         this.softLookActive = true;
         this.lastSoftMouseX = null;
@@ -1314,12 +1416,31 @@ class PotatoOrbitGame {
       .add(new THREE.Vector3(0, -0.22, 0));
     this.warehouse.resolveCollision(handOrigin, 0.16);
 
-    for (let i = 0; i < count; i++) {
+    const maxFloor = 40;
+    const roomOnFloor = Math.max(0, maxFloor - this.state.droppedPotatoes.length);
+    if (roomOnFloor === 0) {
+      this.hud.showToast('Pavimento pieno (max 40 patate a terra)! Raccogline qualcuna prima.', 'mint');
+      return;
+    }
+
+    const toDrop = Math.min(count, roomOnFloor);
+    let droppedCount = 0;
+    for (let i = 0; i < toDrop; i++) {
       const item = this.state.popCarried();
       if (!item) break;
-      this.stations.dropPotatoToWorld(item, dropType, handOrigin, forward, () => {
+      const ok = this.stations.dropPotatoToWorld(item, dropType, handOrigin, forward, () => {
         this.sfx.playWoodBounce();
       });
+      if (!ok) {
+        this.state.addCarried(dropType, item);
+        break;
+      }
+      droppedCount++;
+    }
+
+    if (droppedCount === 0) return;
+    if (droppedCount < count) {
+      this.hud.showToast(`Posate ${droppedCount} patate (limite pavimento 40 raggiunto).`, 'mint');
     }
 
     this.sfx.playPickup(-1.2);
@@ -1410,19 +1531,24 @@ class PotatoOrbitGame {
         .clone()
         .add(new THREE.Vector3(0, -0.22, -0.45).applyQuaternion(this.camera.quaternion));
 
+      const epoch = this._worldEpoch;
       while (this.state.carriedItems.length > 0 && this.state.waterTub.length < maxWater) {
         const item = this.state.popCarried();
         this.state.waterTub.push(item);
         const delayIdx = dropped;
-        setTimeout(() => {
-          this.stations.animateDropIntoWater(item, handOrigin, () => {
-            this.sfx.playWaterSplash();
-          });
-        }, delayIdx * 80);
+        if (delayIdx < 12) {
+          setTimeout(() => {
+            if (this._worldEpoch !== epoch) return;
+            this.stations.animateDropIntoWater(item, handOrigin, () => {
+              this.sfx.playWaterSplash();
+            });
+          }, delayIdx * 55);
+        }
         dropped++;
       }
 
       if (dropped > 0) {
+        if (dropped > 12) this.stations.syncWaterTubVisuals();
         this.arms.triggerToss();
         this.arms.syncCarriedPotatoes(this.state.carriedType, this.state.carriedItems);
         this.arms.setMode(this.state.carriedItems.length > 0 ? 'carrying' : 'idle');
@@ -1525,6 +1651,10 @@ class PotatoOrbitGame {
     let completedOrderInfo = null;
     const batchSize = toDeliver.length;
 
+    const epoch = this._worldEpoch;
+    const visualLimit = Math.min(batchSize, 12);
+    const staggerMs = visualLimit > 1 ? Math.min(75, Math.floor(650 / visualLimit)) : 0;
+
     toDeliver.forEach((potato, idx) => {
       const { payout, gotTip, isDiamond, orderDone } = this.state.deliverPeeledPotato(potato, batchSize);
       totalCreditsEarned += payout;
@@ -1533,15 +1663,18 @@ class PotatoOrbitGame {
       if (gotTip) tipsCount++;
       if (orderDone) completedOrderInfo = orderDone;
 
-      setTimeout(() => {
-        this.stations.animateSalesLaunch(potato, handOrigin);
-        this.sfx.playSalesTube();
-        this.peelEffects.spawnBurst(
-          this.stations.salesHopperWorld,
-          isDiamond ? 0x99f6ff : potato.golden ? 0xffe46b : 0x74f2e8,
-          isDiamond ? 16 : 10
-        );
-      }, idx * 95);
+      if (idx < visualLimit) {
+        setTimeout(() => {
+          if (this._worldEpoch !== epoch) return;
+          this.stations.animateSalesLaunch(potato, handOrigin);
+          this.sfx.playSalesTube();
+          this.peelEffects.spawnBurst(
+            this.stations.salesHopperWorld,
+            isDiamond ? 0x99f6ff : potato.golden ? 0xffe46b : 0x74f2e8,
+            isDiamond ? 16 : 10
+          );
+        }, idx * staggerMs);
+      }
     });
 
     this.stations.refreshOrderBoard();
@@ -1565,13 +1698,15 @@ class PotatoOrbitGame {
     }
 
     if (completedOrderInfo) {
+      const celebrateDelay = Math.min(750, visualLimit * staggerMs) + 160;
       setTimeout(() => {
+        if (this._worldEpoch !== epoch) return;
         this.sfx.playOrderComplete();
         this.hud.showToast(
           `🎉 Missione completata! Bonus +₡${formatCredits(completedOrderInfo.bonus)} • 3 nuove missioni in arrivo...`,
           'gold'
         );
-      }, toDeliver.length * 105 + 160);
+      }, celebrateDelay);
     }
   }
 
@@ -1806,6 +1941,7 @@ class PotatoOrbitGame {
       this.state.activeEvent.remaining -= dt;
       if (this.state.activeEvent.remaining <= 0) {
         this.state.activeEvent = null;
+        this.state.refreshAllOrderBonuses();
         this.space.setActiveEvent(null);
         this.hud.updateSpaceEvent(null);
         this.stations.refreshOrderBoard();
@@ -1822,8 +1958,9 @@ class PotatoOrbitGame {
         const ev = SPACE_EVENTS[idx];
         const echoMult =
           (this.state.getPrestigeValue('eventEcho') || 1.0) *
-          (this.state.getPrestigeLevel('architectOfWorlds') > 0 ? 1.5 : 1.0);
+          (this.state.getPrestigeLevel('architectOfWorlds') > 0 ? 2.0 : 1.0);
         this.state.activeEvent = { ...ev, remaining: Math.round(ev.duration * echoMult) };
+        this.state.refreshAllOrderBonuses();
         this.space.setActiveEvent(ev.id);
         this.hud.updateSpaceEvent(this.state.activeEvent);
         this.stations.refreshOrderBoard();
@@ -1844,6 +1981,7 @@ class PotatoOrbitGame {
     else if (doubleChance > 0 && Math.random() < doubleChance) count = 2;
     count = Math.min(count, maxBasket - this.state.crankBasket.length);
 
+    const epoch = this._worldEpoch;
     for (let i = 0; i < count; i++) {
       const potato = this.state.createPotatoData();
       const vInfo = this.state.getPotatoVarietyInfo(potato);
@@ -1851,10 +1989,12 @@ class PotatoOrbitGame {
       const delay = i * 110;
 
       setTimeout(() => {
+        if (this._worldEpoch !== epoch) return;
         if (!isAuto || !this.peeling.active) {
           this.sfx.playPotatoPop(vInfo.id !== 'normal');
         }
         this.stations.animateCrankSpit(potato, () => {
+          if (this._worldEpoch !== epoch) return;
           if (!isAuto || !this.peeling.active) {
             this.sfx.playWoodBounce();
           }
@@ -1904,10 +2044,16 @@ class PotatoOrbitGame {
       this._fpsLowTimer = 0;
       this._fpsHighTimer += rawDt;
       const maxAuto = Math.min(window.devicePixelRatio || 1, 1.0);
-      if (this._fpsHighTimer >= 3.5 && this._autoScale < maxAuto - 0.04) {
-        this._fpsHighTimer = 0;
-        this._autoScale = Math.min(maxAuto, +(this._autoScale + 0.08).toFixed(2));
-        this.applyGraphicsQuality();
+      if (this._fpsHighTimer >= 3.5) {
+        if (this._autoScale < maxAuto - 0.04) {
+          this._fpsHighTimer = 0;
+          this._autoScale = Math.min(maxAuto, +(this._autoScale + 0.08).toFixed(2));
+          this.applyGraphicsQuality();
+        } else if (this._autoLowTier) {
+          this._fpsHighTimer = 0;
+          this._autoLowTier = false;
+          this.applyGraphicsQuality();
+        }
       }
     } else {
       this._fpsLowTimer = Math.max(0, this._fpsLowTimer - rawDt * 0.5);
@@ -1928,10 +2074,13 @@ class PotatoOrbitGame {
     const modalOpen = this.hud.hasBlockingModal() && !this.warpCinematic.active;
     if (!this.hasStarted || modalOpen) {
       const now = performance.now();
-      if (this.hasStarted) {
+      const pausedSimulation = this.hud.pauseOpen || this.hud.prestigeOpen;
+      if (this.hasStarted && !pausedSimulation) {
         this.updateAutomations(dt);
         this.drones.update(dt, this.peeling.active);
-      } else {
+        this.stations.update(dt);
+        this.peelEffects.update(dt);
+      } else if (!this.hasStarted) {
         this.space.update(dt);
       }
       if (now - this._lastModalRenderTime < 45) return;
@@ -1945,13 +2094,13 @@ class PotatoOrbitGame {
     this.space.update(dt);
     this.warehouse.update(dt);
     this.stations.update(dt);
-    this.drones.update(dt, this.peeling.active);
     this.trophies.update(dt);
     this.peelEffects.update(dt);
 
     if (this.warpCinematic.active) {
       this.warpCinematic.update(dt);
     } else {
+      this.drones.update(dt, this.peeling.active);
       const speedNorm = this.updateMovement(dt);
       this.updateRaycastHighlight(dt);
       this.updateCrankMachine(dt);

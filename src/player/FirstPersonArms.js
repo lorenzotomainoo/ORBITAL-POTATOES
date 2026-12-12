@@ -200,6 +200,9 @@ export class FirstPersonArms {
       }),
     };
     this.sleeveTexCache = new Map();
+    if (this.mats.sleeve.map) {
+      this.sleeveTexCache.set('flannel_red', this.mats.sleeve.map);
+    }
 
     this.forearmGeo = createForearmGeometry();
 
@@ -710,8 +713,8 @@ export class FirstPersonArms {
       }
 
       // Also clamp Z so right hand stays comfortably in front of camera
-      rPos.z = THREE.MathUtils.clamp(rPos.z, pc.z + 0.16, -0.14);
-      rPos.x = THREE.MathUtils.clamp(rPos.x, pc.x + 0.09, 0.55);
+      rPos.z = THREE.MathUtils.clamp(rPos.z, Math.min(pc.z + 0.16, -0.14), -0.14);
+      rPos.x = THREE.MathUtils.clamp(rPos.x, Math.min(pc.x + 0.09, 0.55), 0.55);
       rPos.y = THREE.MathUtils.clamp(rPos.y, -0.36, 0.14);
 
       rRot.set(

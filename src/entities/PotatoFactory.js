@@ -162,6 +162,7 @@ export function createOrganicPotatoGeometry(radius = 0.11, segW = 20, segH = 16,
   }
 
   geo.computeVertexNormals();
+  geo.userData.ellipsoidScale = { x: sx, y: sy, z: sz };
   return geo;
 }
 
@@ -348,6 +349,7 @@ export class PeelablePotato {
 
     // Clean 28x20 sculpted mesh -> 2x faster raycasting & vertex shading, silky silhouette!
     const geo = createOrganicPotatoGeometry(this.radius, 28, 20, potatoData.seed || 777);
+    this.ellipsoidScale = geo.userData.ellipsoidScale || { x: 1, y: 1, z: 1 };
     const mat = new THREE.MeshStandardMaterial({
       map: this.colorTex,
       roughness: Math.max(0.84, this.vis.rawRough),
@@ -408,11 +410,17 @@ export class PeelablePotato {
   }
 
   peelAtLocalPoint(localPoint, brushAngleRad = 0.34) {
-    const len = localPoint.length();
+    const sx = this.ellipsoidScale?.x || 1;
+    const sy = this.ellipsoidScale?.y || 1;
+    const sz = this.ellipsoidScale?.z || 1;
+    const ux = localPoint.x / sx;
+    const uy = localPoint.y / sy;
+    const uz = localPoint.z / sz;
+    const len = Math.hypot(ux, uy, uz);
     if (len < 0.0001) return 0;
-    const dx = localPoint.x / len;
-    const dy = localPoint.y / len;
-    const dz = localPoint.z / len;
+    const dx = ux / len;
+    const dy = uy / len;
+    const dz = uz / len;
 
     const brushCos = Math.cos(brushAngleRad);
     const softOuterCos = Math.cos(brushAngleRad + 0.065);

@@ -306,7 +306,7 @@ export class WarpCinematic {
         depthWrite: false,
       });
       const r = new THREE.Mesh(ringGeo, mat);
-      r.position.set(0, 2.2, -110 + i * 16);
+      r.position.set(0, 2.2, -128 + i * 16);
       this.root.add(r);
       this.warpRings.push(r);
     }
@@ -339,6 +339,9 @@ export class WarpCinematic {
     if (this.active) return;
     this.active = true;
     this.elapsed = 0;
+    this.savedFov = this.camera.fov || 64;
+    this.savedCamPos = this.camera.position.clone();
+    this.savedCamQuat = this.camera.quaternion.clone();
     this.targetSector = targetSector;
     this.targetSectorIndex = targetSectorIndex;
     this.swappedSector = false;
@@ -368,8 +371,12 @@ export class WarpCinematic {
     this.portalDisc.visible = false;
     this.exitShockwave.visible = false;
     this.consoleShockRing.visible = false;
+    this.streakMesh.visible = false;
     this.emberMesh.visible = false;
-    this.warpRings.forEach((r) => (r.visible = false));
+    this.warpRings.forEach((r, i) => {
+      r.visible = false;
+      r.position.set(0, 2.2, -128 + i * 16);
+    });
 
     this.sfx.playWarpIgnition();
   }
@@ -506,7 +513,7 @@ export class WarpCinematic {
         this.swappedSector = true;
         if (this.onMidpointSwap) this.onMidpointSwap();
         this.space.setSector(this.targetSectorIndex);
-        this.warehouse.setSectorLighting(this.targetSector);
+        if (this.targetSector) this.warehouse.setSectorLighting(this.targetSector);
         this.renderer.compile(this.scene, this.camera);
       }
 
@@ -606,7 +613,7 @@ export class WarpCinematic {
       streakIntensity = Math.max(0, 1.0 - p * 3.2);
       emberIntensity = Math.max(0, 1.0 - p * 1.8);
       vignette = Math.max(0, (1.0 - p * 2.0) * 0.55);
-      fov = THREE.MathUtils.lerp(88, 64, sweep);
+      fov = THREE.MathUtils.lerp(88, this.savedFov || 64, sweep);
     }
     // =====================================================================
     // PHASE 5 (10.35s - 11.1s): Smooth Glide Back Inside First-Person View!
@@ -625,6 +632,7 @@ export class WarpCinematic {
         this._camPos.set(0, 1.62, 1.55);
         this._lookAt.set(0, 1.55, -6.0);
       } else {
+        this.warehouse.setExteriorWarpMode(true, Math.max(0.02, 0.06 * (1 - p * 2)), 0, 0, t);
         this._camPos.set(
           THREE.MathUtils.lerp(5.2, 0, p * 2),
           THREE.MathUtils.lerp(6.2, 2.0, p * 2),
@@ -632,7 +640,7 @@ export class WarpCinematic {
         );
         this._lookAt.set(0, 2.0, -8.0);
       }
-      fov = 64;
+      fov = this.savedFov || 64;
     } else {
       this.finish();
       return false;
@@ -683,7 +691,7 @@ export class WarpCinematic {
         const r = this.warpRings[i];
         r.position.z += 88 * dt;
         r.rotation.z += (i % 2 === 0 ? 1.8 : -1.8) * dt;
-        if (r.position.z > 52) r.position.z = -120;
+        if (r.position.z > 64) r.position.z -= 192;
       }
     }
 
@@ -700,7 +708,7 @@ export class WarpCinematic {
     return true;
   }
 
-  finish() {
+  cleanupState() {
     this.active = false;
     this.root.visible = false;
     this.warehouse.setExteriorWarpMode(false, 0, 0, 0, 0);
@@ -711,7 +719,28 @@ export class WarpCinematic {
     this.hud.setCinematicTelemetry('');
     this.hud.hideCinematicTitle();
     this.hud.setCinematicMode(false);
+    if (this.savedCamPos) this.camera.position.copy(this.savedCamPos);
+    if (this.savedCamQuat) this.camera.quaternion.copy(this.savedCamQuat);
+    if (this.savedFov) {
+      this.camera.fov = this.savedFov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
 
-    if (this.onComplete) this.onComplete();
+  abort() {
+    if (!this.active) return;
+    this.onMidpointSwap = null;
+    this.onComplete = null;
+    this.targetSector = null;
+    this.cleanupState();
+  }
+
+  finish() {
+    const cb = this.onComplete;
+    this.onMidpointSwap = null;
+    this.onComplete = null;
+    this.targetSector = null;
+    this.cleanupState();
+    if (cb) cb();
   }
 }

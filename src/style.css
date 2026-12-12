@@ -951,6 +951,10 @@ kbd {
   color: var(--accent-mint);
 }
 
+.cosmetic-card .buy-btn.maxed:not(:disabled) {
+  cursor: pointer;
+}
+
 /* Settings Modal (Fixed-Size Tabbed Panel) */
 .settings-panel {
   width: min(720px, 94vw);
@@ -1208,6 +1212,15 @@ kbd {
 }
 
 .secondary-btn,
+.toggle-btn:disabled,
+.secondary-btn:disabled,
+.danger-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+  filter: none;
+}
+
 .danger-btn {
   cursor: pointer;
   border-radius: 11px;
@@ -1225,6 +1238,15 @@ kbd {
 
 .secondary-btn:hover {
   background: rgba(255, 255, 255, 0.15);
+}
+
+.toggle-btn:disabled,
+.secondary-btn:disabled,
+.danger-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+  filter: none;
 }
 
 .danger-btn {
@@ -1358,6 +1380,7 @@ kbd {
   font-family: 'Fredoka', sans-serif;
   font-size: 15px;
   outline: none;
+  user-select: text;
 }
 
 .adm-input:focus {
@@ -1410,13 +1433,15 @@ kbd {
 .pause-card {
   position: relative;
   width: min(440px, 92vw);
+  max-height: calc(100vh - 36px);
   background: linear-gradient(165deg, rgba(26, 35, 56, 0.96), rgba(14, 19, 34, 0.98));
   border: 1px solid rgba(247, 201, 102, 0.42);
   border-radius: 28px;
   padding: 32px 28px 26px;
   text-align: center;
   box-shadow: 0 28px 75px rgba(0, 0, 0, 0.65), 0 0 40px rgba(107, 229, 206, 0.12);
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .pause-stars .pstar {
@@ -1794,6 +1819,8 @@ kbd {
   position: relative;
   z-index: 3;
   width: min(630px, 94vw);
+  max-height: calc(100vh - 36px);
+  overflow-y: auto;
   background: linear-gradient(165deg, rgba(24, 34, 54, 0.92), rgba(13, 18, 32, 0.96));
   border: 1px solid rgba(247, 201, 102, 0.42);
   border-radius: 28px;
@@ -2104,10 +2131,17 @@ kbd {
   filter: brightness(1.06);
 }
 
+.primary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+  filter: none;
+}
+
 /* Toasts */
 .toast-container {
   position: fixed;
-  bottom: 22px;
+  bottom: 66px;
   right: 22px;
   display: flex;
   flex-direction: column;
@@ -2420,7 +2454,7 @@ kbd {
 
 .prestige-branch-labels {
   position: absolute;
-  top: 14px;
+  top: 108px;
   left: 0;
   right: 0;
   display: flex;
@@ -2562,6 +2596,8 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .pinsp-branch {
@@ -2573,6 +2609,60 @@ kbd {
   border-radius: 999px;
   background: rgba(164, 96, 255, 0.2);
   color: #e4c4ff;
+}
+
+.pinsp-branch.branch-core {
+  background: rgba(255, 224, 130, 0.2);
+  color: #ffe38f;
+}
+
+.pinsp-branch.branch-blade {
+  background: rgba(107, 229, 206, 0.2);
+  color: #79f2db;
+}
+
+.pinsp-branch.branch-cosmos {
+  background: rgba(179, 120, 255, 0.22);
+  color: #e0b8ff;
+}
+
+.pinsp-branch.branch-empire {
+  background: rgba(247, 201, 102, 0.22);
+  color: #f9d47a;
+}
+
+.pnode.branch-blade:not(.locked):not(.maxed) {
+  border-color: rgba(107, 229, 206, 0.55);
+}
+
+.pnode.branch-cosmos:not(.locked):not(.maxed) {
+  border-color: rgba(186, 132, 255, 0.58);
+}
+
+.pnode.branch-empire:not(.locked):not(.maxed) {
+  border-color: rgba(247, 201, 102, 0.58);
+}
+
+@media (max-width: 1180px) {
+  .peel-top-panel {
+    margin-top: 66px;
+    gap: 10px;
+  }
+
+  .peel-progress-card {
+    width: min(300px, 46vw);
+  }
+}
+
+@media (max-width: 900px) {
+  .prestige-workspace {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr auto;
+  }
+
+  .prestige-inspector {
+    max-height: 240px;
+  }
 }
 
 .pinsp-head {

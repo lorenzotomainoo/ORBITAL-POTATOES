@@ -185,35 +185,62 @@ export class DroneFleet {
     this.refreshVisibility();
   }
 
+  parkDrone(d) {
+    d.clearPotato();
+    d.state = 'idle';
+    d.cooldown = 0;
+    d.pos.copy(d.homePos);
+    d.group.position.copy(d.homePos);
+    d.group.rotation.set(0, 0, 0);
+  }
+
+  // Safely return any mid-flight carried potatoes back to station containers (e.g. before tab unload or downgrade)
+  returnCarriedToInventory() {
+    let returned = false;
+    if (this.waterDrone.carriedData) {
+      this.state.crankBasket.push(this.waterDrone.carriedData);
+      this.parkDrone(this.waterDrone);
+      this.stations.syncCrankBasketVisuals();
+      returned = true;
+    }
+    if (this.shipDrone.carriedData) {
+      this.state.peeledBin.push(this.shipDrone.carriedData);
+      this.parkDrone(this.shipDrone);
+      this.stations.syncPeeledBinVisuals();
+      returned = true;
+    }
+    if (returned) {
+      this.state.emit('inventory');
+    }
+    return returned;
+  }
+
   refreshVisibility() {
     const hasWaterDrone = this.state.getUpgradeLevel('autoTransfer') > 0;
     const hasShipDrone = this.state.getUpgradeLevel('autoShipDrone') > 0;
 
     this.waterDrone.group.visible = hasWaterDrone;
     if (!hasWaterDrone) {
-      this.waterDrone.clearPotato();
-      this.waterDrone.state = 'idle';
-      this.waterDrone.pos.copy(this.waterDrone.homePos);
+      if (this.waterDrone.carriedData) {
+        this.state.crankBasket.push(this.waterDrone.carriedData);
+        this.stations.syncCrankBasketVisuals();
+      }
+      this.parkDrone(this.waterDrone);
     }
 
     this.shipDrone.group.visible = hasShipDrone;
     if (!hasShipDrone) {
-      this.shipDrone.clearPotato();
-      this.shipDrone.state = 'idle';
-      this.shipDrone.pos.copy(this.shipDrone.homePos);
+      if (this.shipDrone.carriedData) {
+        this.state.peeledBin.push(this.shipDrone.carriedData);
+        this.stations.syncPeeledBinVisuals();
+      }
+      this.parkDrone(this.shipDrone);
     }
   }
 
   reset() {
-    this.waterDrone.clearPotato();
-    this.waterDrone.state = 'idle';
-    this.waterDrone.cooldown = 0;
-    this.waterDrone.pos.copy(this.waterDrone.homePos);
-
-    this.shipDrone.clearPotato();
-    this.shipDrone.state = 'idle';
-    this.shipDrone.cooldown = 0;
-    this.shipDrone.pos.copy(this.shipDrone.homePos);
+    this.parkDrone(this.waterDrone);
+    this.parkDrone(this.shipDrone);
 
     this._dropOrigin = new THREE.Vector3();
     this.refreshVisibility();
@@ -258,6 +285,7 @@ export class DroneFleet {
           d.targetPos.y += 0.56;
           d.state = 'to_dropoff';
           this.state.save();
+          this.state.emit('inventory');
         } else {
           d.state = 'returning';
         }

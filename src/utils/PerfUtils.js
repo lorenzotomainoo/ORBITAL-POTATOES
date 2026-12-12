@@ -14,14 +14,13 @@ export function mergeStaticGroup(rootGroup, { exclude = new Set(), freezeMatrice
   const isExcluded = (obj) => {
     let cur = obj;
     while (cur && cur !== rootGroup) {
-      if (exclude.has(cur) || cur.userData?.noMerge || cur.userData?.interactId) return true;
+      if (exclude.has(cur) || cur.visible === false || cur.userData?.noMerge || cur.userData?.interactId) return true;
       cur = cur.parent;
     }
     return false;
   };
 
   const buckets = new Map();
-  const toRemove = [];
 
   rootGroup.traverse((obj) => {
     if (!obj.isMesh) return;
@@ -54,18 +53,15 @@ export function mergeStaticGroup(rootGroup, { exclude = new Set(), freezeMatrice
         castShadow: !!obj.castShadow,
         receiveShadow: !!obj.receiveShadow,
         geos: [],
+        meshes: [],
       };
       buckets.set(key, bucket);
     }
     bucket.geos.push(g);
-    toRemove.push(obj);
+    bucket.meshes.push(obj);
   });
 
-  if (toRemove.length === 0) return;
-
-  for (const m of toRemove) {
-    if (m.parent) m.parent.remove(m);
-  }
+  if (buckets.size === 0) return;
 
   for (const b of buckets.values()) {
     if (b.geos.length === 0) continue;
@@ -73,6 +69,9 @@ export function mergeStaticGroup(rootGroup, { exclude = new Set(), freezeMatrice
     if (!mergedGeo) {
       for (const g of b.geos) g.dispose();
       continue;
+    }
+    for (const m of b.meshes) {
+      if (m.parent) m.parent.remove(m);
     }
     for (const g of b.geos) {
       if (g !== mergedGeo) g.dispose();

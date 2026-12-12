@@ -226,6 +226,9 @@ export class SpaceBackdrop {
       else this.buildSector4GoldenCradle(grp);
     }
     this.sectorGroups.get(idx).visible = true;
+    if (idx === 0 && this.diskUniforms) {
+      this.diskUniforms.uBloom.value = this.bloomStrength || 0;
+    }
   }
 
   buildSector0BlackHole(container) {
@@ -1169,7 +1172,7 @@ export class SpaceBackdrop {
     const diskGeo = new THREE.RingGeometry(6.05, 20.5, 44, 1);
     this.diskUniforms = {
       uTime: { value: 0 },
-      uBloom: { value: 0 },
+      uBloom: { value: this.bloomStrength || 0 },
     };
     const diskMat = new THREE.ShaderMaterial({
       transparent: true,
@@ -1476,6 +1479,7 @@ export class SpaceBackdrop {
         color: 0xdec2ff,
         transparent: true,
         opacity: 0.36,
+        depthWrite: false,
         side: THREE.DoubleSide,
       })
     );
@@ -1679,7 +1683,7 @@ export class SpaceBackdrop {
     this.meteorTimer = 0;
     this.meteorGroup = new THREE.Group();
     this.meteorGeo = new THREE.ConeGeometry(0.16, 5.2, 5);
-    this.meteorGeo.rotateZ(Math.PI * 0.34);
+    this.meteorGeo.rotateZ(-Math.PI * 0.34);
     this.meteorMats = [0x9cf7ff, 0xffe899, 0xe0b5ff, 0xffffff].map(
       (col) =>
         new THREE.MeshBasicMaterial({
@@ -1834,7 +1838,7 @@ export class SpaceBackdrop {
     this.meteors.push(entry);
   }
 
-  setActiveEvent(eventId) {
+  setActiveEvent(eventId, immediate = false) {
     this.activeEventId = eventId;
     if (eventId === 'cargo_fleet') {
       this.freighters.forEach((f, i) => {
@@ -1842,6 +1846,10 @@ export class SpaceBackdrop {
         f.mesh.position.set(f.x, f.offsetY, f.offsetZ);
         f.mesh.visible = true;
       });
+    } else if (!eventId && immediate) {
+      for (const f of this.freighters) {
+        f.mesh.visible = false;
+      }
     }
   }
 

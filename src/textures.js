@@ -80,12 +80,17 @@ export function createFloorTexture() {
       // Corner rivets
       ctx.fillStyle = 'rgba(25, 28, 36, 0.45)';
       const rOff = 10;
-      ctx.beginPath();
-      ctx.arc(gx * tile + rOff, gy * tile + rOff, 2.2, 0, Math.PI * 2);
-      ctx.arc((gx + 1) * tile - rOff, gy * tile + rOff, 2.2, 0, Math.PI * 2);
-      ctx.arc(gx * tile + rOff, (gy + 1) * tile - rOff, 2.2, 0, Math.PI * 2);
-      ctx.arc((gx + 1) * tile - rOff, (gy + 1) * tile - rOff, 2.2, 0, Math.PI * 2);
-      ctx.fill();
+      const rivets = [
+        [gx * tile + rOff, gy * tile + rOff],
+        [(gx + 1) * tile - rOff, gy * tile + rOff],
+        [gx * tile + rOff, (gy + 1) * tile - rOff],
+        [(gx + 1) * tile - rOff, (gy + 1) * tile - rOff],
+      ];
+      for (const [rx, ry] of rivets) {
+        ctx.beginPath();
+        ctx.arc(rx, ry, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
 

@@ -1733,6 +1733,7 @@ export class GameState {
     };
 
     this.nextPotatoId = 1;
+    this.activeEvent = null;
     this.carriedType = null;
     this.carriedItems = [];
     this.crankBasket = [];
@@ -1897,9 +1898,7 @@ export class GameState {
         this.credits = targetStart;
       }
     }
-    if (this.currentOrder) {
-      this.refreshAllOrderBonuses();
-    }
+    this.refreshAllOrderBonuses();
 
     this.save(true);
     this.emit('prestige', { id, level: this.prestigeUpgrades[id] });
@@ -2741,7 +2740,7 @@ export class GameState {
       orderSelectionV2: true,
       orderBoard: this.orderBoard,
       currentOrder: this.currentOrder,
-      savedAt: this.savedAt || Date.now(),
+      savedAt: this.savedAt || 0,
     };
   }
 
@@ -2781,42 +2780,58 @@ export class GameState {
       this.reset(false);
     }
     try {
-      if (typeof data.savedAt === 'number') this.savedAt = data.savedAt;
-      if (typeof data.credits === 'number') this.credits = data.credits;
-      if (typeof data.lifetimeCredits === 'number') this.lifetimeCredits = data.lifetimeCredits;
+      const finiteNum = (v) => typeof v === 'number' && Number.isFinite(v);
+      const finiteInt = (v) => (finiteNum(v) ? Math.floor(v) : null);
+
+      if (finiteNum(data.savedAt) && data.savedAt >= 0) this.savedAt = Math.floor(data.savedAt);
+      if (finiteNum(data.credits)) this.credits = Math.max(0, data.credits);
+      if (finiteNum(data.lifetimeCredits)) this.lifetimeCredits = Math.max(0, data.lifetimeCredits);
       else this.lifetimeCredits = this.credits;
-      if (typeof data.runCredits === 'number') this.runCredits = data.runCredits;
+      if (finiteNum(data.runCredits)) this.runCredits = Math.max(0, data.runCredits);
       else this.runCredits = this.lifetimeCredits;
-      if (typeof data.ordersCompleted === 'number') this.ordersCompleted = data.ordersCompleted;
-      if (typeof data.runOrders === 'number') this.runOrders = data.runOrders;
+      if (finiteInt(data.ordersCompleted) !== null) this.ordersCompleted = Math.max(0, finiteInt(data.ordersCompleted));
+      if (finiteInt(data.runOrders) !== null) this.runOrders = Math.max(0, finiteInt(data.runOrders));
       else this.runOrders = this.ordersCompleted;
-      if (typeof data.rebirthCount === 'number') this.rebirthCount = Math.max(0, data.rebirthCount);
-      if (typeof data.sectorIndex === 'number') this.sectorIndex = ((data.sectorIndex % SECTORS.length) + SECTORS.length) % SECTORS.length;
-      if (typeof data.prestigePoints === 'number') this.prestigePoints = Math.max(0, data.prestigePoints);
+      if (finiteInt(data.rebirthCount) !== null) this.rebirthCount = Math.max(0, finiteInt(data.rebirthCount));
+      if (finiteInt(data.sectorIndex) !== null) {
+        const sIdx = finiteInt(data.sectorIndex);
+        this.sectorIndex = ((sIdx % SECTORS.length) + SECTORS.length) % SECTORS.length;
+      }
+      if (finiteNum(data.prestigePoints)) this.prestigePoints = Math.max(0, Math.floor(data.prestigePoints));
       if (typeof data.prestigeTreeWindowOpen === 'boolean') this.prestigeTreeWindowOpen = data.prestigeTreeWindowOpen;
       if (data.prestigeUpgrades && typeof data.prestigeUpgrades === 'object') {
         for (const key of Object.keys(PRESTIGE_TREE)) {
-          if (typeof data.prestigeUpgrades[key] === 'number') {
-            this.prestigeUpgrades[key] = Math.min(
-              PRESTIGE_TREE[key].maxLevel,
-              Math.max(0, data.prestigeUpgrades[key])
-            );
+          const lvl = finiteInt(data.prestigeUpgrades[key]);
+          if (lvl !== null) {
+            this.prestigeUpgrades[key] = Math.min(PRESTIGE_TREE[key].maxLevel, Math.max(0, lvl));
           }
         }
       }
-      if (typeof data.totalPeeled === 'number') this.totalPeeled = data.totalPeeled;
-      if (typeof data.totalCosmicPeeled === 'number') this.totalCosmicPeeled = data.totalCosmicPeeled;
-      if (typeof data.totalDelivered === 'number') this.totalDelivered = data.totalDelivered;
+      if (finiteInt(data.totalPeeled) !== null) this.totalPeeled = Math.max(0, finiteInt(data.totalPeeled));
+      if (finiteInt(data.totalCosmicPeeled) !== null) this.totalCosmicPeeled = Math.max(0, finiteInt(data.totalCosmicPeeled));
+      if (finiteInt(data.totalDelivered) !== null) this.totalDelivered = Math.max(0, finiteInt(data.totalDelivered));
       if (typeof data.sfxMuted === 'boolean') this.sfxMuted = data.sfxMuted;
       if (typeof data.masterMuted === 'boolean') this.masterMuted = data.masterMuted;
       if (typeof data.autoRotateEnabled === 'boolean') this.autoRotateEnabled = data.autoRotateEnabled;
       if (data.settings && typeof data.settings === 'object') {
-        this.settings = { ...DEFAULT_SETTINGS, ...data.settings };
+        const nextSettings = { ...DEFAULT_SETTINGS };
+        for (const [k, defVal] of Object.entries(DEFAULT_SETTINGS)) {
+          const rawVal = data.settings[k];
+          if (typeof defVal === 'number') {
+            if (finiteNum(rawVal)) nextSettings[k] = rawVal;
+          } else if (typeof defVal === 'boolean') {
+            if (typeof rawVal === 'boolean') nextSettings[k] = rawVal;
+          } else if (typeof defVal === 'string') {
+            if (typeof rawVal === 'string' && rawVal) nextSettings[k] = rawVal;
+          }
+        }
+        this.settings = nextSettings;
       }
-      if (data.upgrades) {
+      if (data.upgrades && typeof data.upgrades === 'object') {
         for (const key of Object.keys(UPGRADES)) {
-          if (typeof data.upgrades[key] === 'number') {
-            this.upgrades[key] = Math.min(UPGRADES[key].maxLevel, Math.max(0, data.upgrades[key]));
+          const lvl = finiteInt(data.upgrades[key]);
+          if (lvl !== null) {
+            this.upgrades[key] = Math.min(UPGRADES[key].maxLevel, Math.max(0, lvl));
           }
         }
       }
@@ -2835,10 +2850,18 @@ export class GameState {
           enabledDecor: { ...(data.customization.enabledDecor || {}) },
         };
       }
-      if (typeof data.nextPotatoId === 'number') this.nextPotatoId = data.nextPotatoId;
+      if (finiteInt(data.nextPotatoId) !== null && finiteInt(data.nextPotatoId) > 0) {
+        this.nextPotatoId = finiteInt(data.nextPotatoId);
+      }
       if (Array.isArray(data.carriedItems)) {
-        this.carriedItems = data.carriedItems.slice(0, this.getCarryCapacity());
-        this.carriedType = this.carriedItems.length > 0 ? data.carriedType : null;
+        const validType = data.carriedType === 'raw' || data.carriedType === 'peeled' ? data.carriedType : null;
+        if (validType) {
+          this.carriedItems = data.carriedItems.slice(0, this.getCarryCapacity());
+          this.carriedType = this.carriedItems.length > 0 ? validType : null;
+        } else {
+          this.carriedItems = [];
+          this.carriedType = null;
+        }
       }
       if (Array.isArray(data.crankBasket)) {
         this.crankBasket = data.crankBasket.slice(0, this.getCrankBasketCapacity());

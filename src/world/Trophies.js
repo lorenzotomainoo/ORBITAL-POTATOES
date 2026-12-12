@@ -263,7 +263,9 @@ export class TrophyShowcase {
       orrery.rotation.set(0.35, 0, -0.35);
       const planet = new THREE.Mesh(new THREE.SphereGeometry(0.055, 16, 14), this.mats.planetCoral);
       orrery.add(planet);
-      const rings = new THREE.Mesh(new THREE.RingGeometry(0.072, 0.118, 28), this.mats.gold);
+      const ringMat = this.mats.gold.clone();
+      ringMat.side = THREE.DoubleSide;
+      const rings = new THREE.Mesh(new THREE.RingGeometry(0.072, 0.118, 28), ringMat);
       rings.rotation.x = Math.PI / 2;
       orrery.add(rings);
       const miniMoon = new THREE.Mesh(new THREE.SphereGeometry(0.015, 10, 8), this.mats.silver);

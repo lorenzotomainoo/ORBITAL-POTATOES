@@ -1130,8 +1130,13 @@ export class HUD {
     let panStartY = 0;
     let panScrollLeft = 0;
     let panScrollTop = 0;
+    this._stopPrestigePan = () => {
+      if (!panDragging) return;
+      panDragging = false;
+      this.el.prestigeTreeCanvas.classList.remove('dragging');
+    };
     this.el.prestigeTreeCanvas.addEventListener('mousedown', (e) => {
-      if (e.target.closest('.pnode')) return;
+      if (e.button !== 0 || e.target.closest('.pnode')) return;
       panDragging = true;
       panStartX = e.clientX;
       panStartY = e.clientY;
@@ -1141,14 +1146,15 @@ export class HUD {
     });
     window.addEventListener('mousemove', (e) => {
       if (!panDragging) return;
+      if ((e.buttons & 1) === 0) {
+        this._stopPrestigePan();
+        return;
+      }
       this.el.prestigeTreeCanvas.scrollLeft = panScrollLeft - (e.clientX - panStartX);
       this.el.prestigeTreeCanvas.scrollTop = panScrollTop - (e.clientY - panStartY);
     });
-    window.addEventListener('mouseup', () => {
-      if (!panDragging) return;
-      panDragging = false;
-      this.el.prestigeTreeCanvas.classList.remove('dragging');
-    });
+    window.addEventListener('mouseup', () => this._stopPrestigePan());
+    window.addEventListener('blur', () => this._stopPrestigePan());
 
     this.el.btnExitPeel.addEventListener('click', () => this.callbacks.onExitPeeling());
 
@@ -1276,11 +1282,11 @@ export class HUD {
   setPeelingMode(active) {
     this.peelingMode = active;
     this.el.peelingHud.classList.toggle('hidden', !active);
-    this.el.carryPill.classList.toggle('hidden', active);
+    this.el.carryPill.classList.toggle('hidden', active || this.cinematicActive);
     this.el.eventBanner.classList.toggle('in-peeling', active);
-    this.el.trophyTooltip.classList.add('hidden');
-    this.el.crosshairWrap.classList.toggle('hidden', active || this.shopOpen || this.settingsOpen);
-    this.el.crankBarWrap.classList.add('hidden');
+    this.setTrophyTooltip(null);
+    this.setCrankProgress(false);
+    this.el.crosshairWrap.classList.toggle('hidden', active || this.cinematicActive || this.hasBlockingModal());
     this.syncTutorialVisibility();
     if (active) this.syncPeelingCounters();
   }
@@ -1336,7 +1342,7 @@ export class HUD {
 
   // Trophy-ONLY tooltip when aiming at a 3D trophy on the shelf (null hides it immediately!)
   setTrophyTooltip(info) {
-    if (!info || this.peelingMode || this.shopOpen || this.settingsOpen) {
+    if (!info || this.peelingMode || this.cinematicActive || this.hasBlockingModal()) {
       if (this._lastTrophyKey !== null) {
         this._lastTrophyKey = null;
         this.el.trophyTooltip.classList.add('hidden');
@@ -1401,6 +1407,10 @@ export class HUD {
   }
 
   closeAllModals(except = null) {
+    if (except !== null) {
+      this.setCrankProgress(false);
+      this.setTrophyTooltip(null);
+    }
     if (except !== 'shop' && this.shopOpen) {
       this.shopOpen = false;
       this.el.shopModal.classList.add('hidden');
@@ -1550,6 +1560,7 @@ export class HUD {
 
   closePrestigeTree() {
     this.prestigeOpen = false;
+    if (this._stopPrestigePan) this._stopPrestigePan();
     this.el.prestigeModal.classList.add('hidden');
     this.restoreCrosshairIfFree();
   }
@@ -1736,6 +1747,7 @@ export class HUD {
   }
 
   renderCustomization() {
+    const prevScroll = this.el.customGrid?.scrollTop || 0;
     this.el.customCreditsVal.textContent = formatCredits(this.state.credits);
     const tabs = [
       { id: 'themes', label: '🏠 Magazzino' },
@@ -1752,6 +1764,7 @@ export class HUD {
     this.el.customTabs.querySelectorAll('.shop-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.activeCustomTab = btn.dataset.ctab;
+        this.el.customGrid.scrollTop = 0;
         this.renderCustomization();
       });
     });
@@ -1818,6 +1831,7 @@ export class HUD {
         this.renderCustomization();
       });
     });
+    this.el.customGrid.scrollTop = prevScroll;
   }
 
   // Cinematic Letterbox & Sector Reveal Helpers
@@ -1827,11 +1841,12 @@ export class HUD {
     this.el.letterboxBottom.classList.toggle('active', this.cinematicActive);
     this.el.hudTop.classList.toggle('hidden', this.cinematicActive);
     this.el.carryPill.classList.toggle('hidden', this.cinematicActive || this.peelingMode);
-    this.el.crosshairWrap.classList.toggle('hidden', this.cinematicActive || this.hasBlockingModal());
-    this.el.crankBarWrap.classList.add('hidden');
+    this.el.crosshairWrap.classList.toggle('hidden', this.cinematicActive || this.peelingMode || this.hasBlockingModal());
+    this.setCrankProgress(false);
     if (this.cinematicActive) {
+      this._lastEventKey = null;
       this.el.eventBanner.classList.add('hidden');
-      this.el.trophyTooltip.classList.add('hidden');
+      this.setTrophyTooltip(null);
     }
     this.syncTutorialVisibility();
   }
@@ -1880,9 +1895,10 @@ export class HUD {
 
     this.el.rebProgText.textContent = `₡ ${formatCredits(runCreds)} / ₡ ${formatCredits(req)}`;
     this.el.rebProgFill.style.width = `${pct}%`;
+    const minEarn = Math.round(6 * (this.state.getPrestigeValue('prestigeOverflow') || 1.0));
     this.el.rebPointsEarn.textContent = ready
       ? `+${earned} ✦ Punti Prestigio`
-      : `Raggiungi ₡ ${formatCredits(req)} per sbloccare (+3 ✦ min.)`;
+      : `Raggiungi ₡ ${formatCredits(req)} per sbloccare (+${minEarn} ✦ min.)`;
 
     this.el.btnLaunchRebirth.disabled = !ready;
     this.el.btnLaunchRebirth.classList.toggle('disabled', !ready);
@@ -2038,7 +2054,19 @@ export class HUD {
     this.el.pauseStatTrophies.textContent = `${unlocked} / ${TROPHIES.length}`;
   }
 
-  renderAdmin() {
+  renderAdmin(forceRebuild = false) {
+    const existingInput = this.el.adminBody?.querySelector('#adm-custom-credits');
+    if (existingInput) {
+      this._admCustomCreditsVal = existingInput.value;
+      if (!forceRebuild && document.activeElement === existingInput) {
+        const liveHead = this.el.adminBody.querySelector('#adm-credits-live');
+        if (liveHead) liveHead.textContent = formatCredits(this.state.credits);
+        return;
+      }
+    }
+    const prevScroll = this.el.adminBody?.scrollTop || 0;
+    const savedCustomVal = this._admCustomCreditsVal ?? '5000';
+
     const tabs = [
       { id: 'economy', label: '💰 Economia' },
       { id: 'potatoes', label: '🥔 Patate & Stazioni' },
@@ -2058,7 +2086,8 @@ export class HUD {
     this.el.adminTabs.querySelectorAll('.admin-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.activeAdminTab = btn.dataset.atab;
-        this.renderAdmin();
+        this.el.adminBody.scrollTop = 0;
+        this.renderAdmin(true);
       });
     });
 
@@ -2068,7 +2097,7 @@ export class HUD {
     if (this.activeAdminTab === 'economy') {
       html = `
         <div class="admin-section">
-          <h3>Crediti Rapidi (Attuali: ₡ ${formatCredits(this.state.credits)})</h3>
+          <h3>Crediti Rapidi (Attuali: ₡ <span id="adm-credits-live">${formatCredits(this.state.credits)}</span>)</h3>
           <div class="admin-btn-row">
             <button class="adm-btn gold" data-act="add_credits" data-val="100">+₡ 100</button>
             <button class="adm-btn gold" data-act="add_credits" data-val="1000">+₡ 1.000</button>
@@ -2081,7 +2110,7 @@ export class HUD {
         <div class="admin-section">
           <h3>Importo Personalizzato</h3>
           <div class="admin-input-row">
-            <input type="number" id="adm-custom-credits" class="adm-input" value="5000" min="0" />
+            <input type="number" id="adm-custom-credits" class="adm-input" value="${this.escapeHtml(savedCustomVal)}" min="0" />
             <button class="adm-btn mint" id="adm-btn-add-custom">Aggiungi</button>
             <button class="adm-btn" id="adm-btn-set-custom">Imposta Esatto</button>
           </div>
@@ -2271,16 +2300,19 @@ export class HUD {
     const customInput = this.el.adminBody.querySelector('#adm-custom-credits');
     if (addCustom && customInput) {
       addCustom.addEventListener('click', () => {
+        this._admCustomCreditsVal = customInput.value;
         this.callbacks.onAdminAction('add_credits', customInput.value);
-        this.renderAdmin();
+        this.renderAdmin(true);
       });
     }
     if (setCustom && customInput) {
       setCustom.addEventListener('click', () => {
+        this._admCustomCreditsVal = customInput.value;
         this.callbacks.onAdminAction('set_credits', customInput.value);
-        this.renderAdmin();
+        this.renderAdmin(true);
       });
     }
+    this.el.adminBody.scrollTop = prevScroll;
   }
 
   switchSettingsTab(tabId) {
@@ -2442,6 +2474,11 @@ export class HUD {
   renderSaveAccountCard() {
     if (!this.el?.saveAccountCard || !this._saveSnap) return;
     const s = this._saveSnap;
+    const modeKey = s.signedIn
+      ? `signedIn:${s.uid}`
+      : s.cloudConfigured
+        ? 'cloud_form'
+        : 'local_profile';
 
     if (s.signedIn) {
       const syncLabel =
@@ -2450,30 +2487,63 @@ export class HUD {
           : s.cloudStatus === 'offline'
             ? '📡 Offline (verrà sincronizzato appena torna internet)'
             : s.cloudStatus === 'error'
-              ? `⚠️ Errore Cloud: ${this.escapeHtml(s.cloudError)}`
+              ? `⚠️ Errore Cloud: ${s.cloudError || 'Errore sconosciuto'}`
               : '✓ Salvataggio legato al tuo account e sincronizzato in automatico';
 
+      // Patch status & name in-place without destroying button state during sign-out / background saves!
+      if (this._saveCardModeKey === modeKey) {
+        const nameEl = this.el.saveAccountCard.querySelector('#save-signed-name');
+        const emailEl = this.el.saveAccountCard.querySelector('#save-signed-email');
+        const statusEl = this.el.saveAccountCard.querySelector('.save-acc-status');
+        if (nameEl) nameEl.textContent = s.playerName || 'Astronauta';
+        if (emailEl) emailEl.textContent = s.email || s.uid || '';
+        if (statusEl) {
+          statusEl.textContent = syncLabel;
+          statusEl.className = `save-acc-status ${s.cloudStatus === 'error' ? 'err' : 'ok'}`;
+        }
+        return;
+      }
+
+      this._saveCardModeKey = modeKey;
+      this._authBusy = false;
       this.el.saveAccountCard.innerHTML = `
         <div class="save-acc-head">
           <div class="save-acc-user">
             <span class="save-acc-avatar">☁️</span>
             <div>
-              <strong>${this.escapeHtml(s.playerName)}</strong>
-              <span>${this.escapeHtml(s.email || s.uid)}</span>
+              <strong id="save-signed-name">${this.escapeHtml(s.playerName)}</strong>
+              <span id="save-signed-email">${this.escapeHtml(s.email || s.uid)}</span>
             </div>
           </div>
           <button class="secondary-btn" id="btn-cloud-signout">Disconnetti</button>
         </div>
-        <div class="save-acc-status ${s.cloudStatus === 'error' ? 'err' : 'ok'}">${syncLabel}</div>
+        <div class="save-acc-status ${s.cloudStatus === 'error' ? 'err' : 'ok'}">${this.escapeHtml(syncLabel)}</div>
       `;
       const outBtn = this.el.saveAccountCard.querySelector('#btn-cloud-signout');
       if (outBtn) {
-        outBtn.addEventListener('click', () => this.callbacks.onSignOut());
+        outBtn.addEventListener('click', async () => {
+          if (this._authBusy) return;
+          this._authBusy = true;
+          outBtn.disabled = true;
+          try {
+            await this.callbacks.onSignOut();
+          } catch {
+            this.showToast('Errore durante la disconnessione.', 'normal');
+          } finally {
+            this._authBusy = false;
+            if (outBtn.isConnected) outBtn.disabled = false;
+          }
+        });
       }
       return;
     }
 
     if (s.cloudConfigured) {
+      // Never wipe active email/password inputs, validation messages, or in-flight auth locks on background saves!
+      if (this._saveCardModeKey === modeKey) return;
+      this._saveCardModeKey = modeKey;
+      this._authBusy = false;
+
       this.el.saveAccountCard.innerHTML = `
         <div class="save-acc-head">
           <div class="save-acc-user">
@@ -2511,47 +2581,72 @@ export class HUD {
       };
 
       const gBtn = this.el.saveAccountCard.querySelector('#btn-cloud-google');
-      if (gBtn) {
-        gBtn.addEventListener('click', async () => {
-          gBtn.disabled = true;
-          const res = await this.callbacks.onSignInGoogle();
-          if (!res?.ok) {
-            gBtn.disabled = false;
-            if (res?.error) showMsg(res.error, true);
-          }
-        });
-      }
-
       const emailInput = this.el.saveAccountCard.querySelector('#auth-email-input');
       const passInput = this.el.saveAccountCard.querySelector('#auth-pass-input');
       const nameInput = this.el.saveAccountCard.querySelector('#auth-name-input');
       const loginBtn = this.el.saveAccountCard.querySelector('#btn-cloud-login');
       const regBtn = this.el.saveAccountCard.querySelector('#btn-cloud-register');
 
+      const setAuthBusy = (busy) => {
+        this._authBusy = busy;
+        if (gBtn) gBtn.disabled = busy;
+        if (loginBtn) loginBtn.disabled = busy;
+        if (regBtn) regBtn.disabled = busy;
+      };
+
+      if (gBtn) {
+        gBtn.addEventListener('click', async () => {
+          if (this._authBusy) return;
+          setAuthBusy(true);
+          try {
+            const res = await this.callbacks.onSignInGoogle();
+            if (!res?.ok) {
+              setAuthBusy(false);
+              if (res?.error) showMsg(res.error, true);
+            }
+          } catch {
+            setAuthBusy(false);
+            showMsg('Errore durante l’accesso con Google.', true);
+          }
+        });
+      }
+
       if (loginBtn) {
         loginBtn.addEventListener('click', async () => {
-          const em = emailInput?.value || '';
+          if (this._authBusy) return;
+          const em = (emailInput?.value || '').trim();
           const pw = passInput?.value || '';
           if (!em || !pw) return showMsg('Inserisci email e password.', true);
-          loginBtn.disabled = true;
-          const res = await this.callbacks.onSignInEmail(em, pw);
-          if (!res?.ok) {
-            loginBtn.disabled = false;
-            showMsg(res?.error || 'Errore accesso.', true);
+          setAuthBusy(true);
+          try {
+            const res = await this.callbacks.onSignInEmail(em, pw);
+            if (!res?.ok) {
+              setAuthBusy(false);
+              showMsg(res?.error || 'Errore accesso.', true);
+            }
+          } catch {
+            setAuthBusy(false);
+            showMsg('Errore accesso.', true);
           }
         });
       }
       if (regBtn) {
         regBtn.addEventListener('click', async () => {
-          const em = emailInput?.value || '';
+          if (this._authBusy) return;
+          const em = (emailInput?.value || '').trim();
           const pw = passInput?.value || '';
-          const nm = nameInput?.value || '';
+          const nm = (nameInput?.value || '').trim();
           if (!em || pw.length < 6) return showMsg('Inserisci email valida e password di almeno 6 caratteri.', true);
-          regBtn.disabled = true;
-          const res = await this.callbacks.onRegisterEmail(em, pw, nm);
-          if (!res?.ok) {
-            regBtn.disabled = false;
-            showMsg(res?.error || 'Errore registrazione.', true);
+          setAuthBusy(true);
+          try {
+            const res = await this.callbacks.onRegisterEmail(em, pw, nm);
+            if (!res?.ok) {
+              setAuthBusy(false);
+              showMsg(res?.error || 'Errore registrazione.', true);
+            }
+          } catch {
+            setAuthBusy(false);
+            showMsg('Errore registrazione.', true);
           }
         });
       }
@@ -2559,12 +2654,21 @@ export class HUD {
     }
 
     // Cloud not yet configured -> show clean Local Player Profile (no developer .env hints!)
+    if (this._saveCardModeKey === modeKey) {
+      const titleEl = this.el.saveAccountCard.querySelector('#save-local-title');
+      const nameInp = this.el.saveAccountCard.querySelector('#local-player-name');
+      if (titleEl) titleEl.textContent = `Profilo Giocatore: ${s.playerName}`;
+      if (nameInp && document.activeElement !== nameInp) nameInp.value = s.playerName;
+      return;
+    }
+
+    this._saveCardModeKey = modeKey;
     this.el.saveAccountCard.innerHTML = `
       <div class="save-acc-head">
         <div class="save-acc-user">
           <span class="save-acc-avatar">🧑‍🚀</span>
           <div>
-            <strong>Profilo Giocatore: ${this.escapeHtml(s.playerName)}</strong>
+            <strong id="save-local-title">Profilo Giocatore: ${this.escapeHtml(s.playerName)}</strong>
             <span>ID Locale: <code>${this.escapeHtml(s.playerId)}</code> • Salvato automaticamente su questo dispositivo</span>
           </div>
         </div>
@@ -2613,9 +2717,11 @@ export class HUD {
     const prevScroll = this.el.shopGrid.scrollTop;
     this.el.shopCreditsVal.textContent = formatCredits(this.state.credits);
 
+    const isUnlocked = (id) => this.state.isUpgradeUnlocked(id) || this.state.admin.freeShop;
+
     this.el.shopTabs.innerHTML = UPGRADE_CATEGORIES.map((cat) => {
       const catUpgrades = Object.values(UPGRADES).filter((u) => u.category === cat.id);
-      const unlockedCount = catUpgrades.filter((u) => this.state.isUpgradeUnlocked(u.id)).length;
+      const unlockedCount = catUpgrades.filter((u) => isUnlocked(u.id)).length;
       const buyableCount = catUpgrades.filter((u) => this.state.canBuyUpgrade(u.id)).length;
       const badge = buyableCount > 0 ? `<span class="tab-dot">${buyableCount}</span>` : '';
       return `
@@ -2659,7 +2765,7 @@ export class HUD {
       .filter((u) => u.category === this.activeTab)
       .sort((a, b) => {
         const rank = (u) => {
-          if (!this.state.isUpgradeUnlocked(u.id)) return 3;
+          if (!isUnlocked(u.id)) return 3;
           if (this.state.getUpgradeLevel(u.id) >= u.maxLevel) return 2;
           if (this.state.canBuyUpgrade(u.id)) return 0;
           return 1;
@@ -2668,7 +2774,7 @@ export class HUD {
       });
 
     if (this.shopFilter === 'unlocked') {
-      list = list.filter((u) => this.state.isUpgradeUnlocked(u.id));
+      list = list.filter((u) => isUnlocked(u.id));
     } else if (this.shopFilter === 'buyable') {
       list = list.filter((u) => this.state.canBuyUpgrade(u.id));
     }
@@ -2838,7 +2944,11 @@ export class HUD {
       return;
     }
     if (this.shopOpen) this.renderShop();
-    if (this.settingsOpen) this.syncSettingsUI();
+    if (this.settingsOpen) {
+      this.syncSettingsUI();
+      if (this.activeSettingsTab === 'system') this.syncSaveStats();
+    }
+    if (this.pauseOpen) this.syncPauseStats();
     if (this.adminOpen) this.renderAdmin();
     if (this.rebirthOpen) this.renderRebirthModal();
     if (this.prestigeOpen) this.renderPrestigeTree();
